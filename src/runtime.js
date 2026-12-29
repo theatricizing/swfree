@@ -203,6 +203,43 @@ export function boot() {
 
   core.navigate = (url, opts = {}) => render(url, opts);
 
+  function htmlEsc(s) { return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+  function errorPage(url, opts) {
+    opts = opts || {};
+    const status = opts.status || 0;
+    const raw = String(opts.message || "").trim();
+    let glyph = "⚠\uFE0F", heading, detail;
+    if (status === 404) { glyph = "🔍"; heading = "Page not found"; detail = "The server couldn't find this page (404)."; }
+    else if (status === 401 || status === 403) { glyph = "⛔"; heading = "Access blocked"; detail = "The site refused this request (" + status + "). It may be blocking the transport's exit IP — a cleaner exit could get through."; }
+    else if (status === 429) { glyph = "⏳"; heading = "Rate limited"; detail = "The site is rate-limiting requests (429). Give it a moment and retry."; }
+    else if (status >= 500 && status < 600) { glyph = "🛠\uFE0F"; heading = "Server error"; detail = "The site returned an error (" + status + (opts.statusText ? " " + opts.statusText : "") + ")."; }
+    else if (status >= 400) { glyph = "⛔"; heading = "Request failed"; detail = "The site returned " + status + (opts.statusText ? " " + opts.statusText : "") + "."; }
+    else { glyph = "🌐"; heading = "Couldn't reach this page"; detail = /fetch failed|connect|hyper|refused|closed|reset|timed out|timeout|network|wisp|socket/i.test(raw) ? "The site couldn't be reached through the proxy — it may be down, blocking the exit, or the connection dropped." : "Something went wrong loading this page."; }
+    const htmlDoc =
+      '<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + htmlEsc(heading) + '</title><style>' +
+      ':root{color-scheme:light dark}*{box-sizing:border-box}html,body{height:100%;margin:0}' +
+      'body{display:flex;align-items:center;justify-content:center;min-height:100%;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0f1115;color:#e8eaed;padding:24px}' +
+      '@media(prefers-color-scheme:light){body{background:#f6f7f9;color:#1a1c20}}' +
+      '.card{max-width:520px;width:100%;text-align:center}.glyph{font-size:52px;line-height:1;margin-bottom:14px}' +
+      'h1{font-size:22px;margin:0 0 8px;font-weight:650}p{margin:0 0 18px;color:#9aa0aa}@media(prefers-color-scheme:light){p{color:#5a6069}}' +
+      '.url{display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:12px ui-monospace,SFMono-Regular,Menlo,monospace;background:rgba(127,127,127,.15);padding:6px 10px;border-radius:7px;margin-bottom:20px;vertical-align:bottom}' +
+      '.btns{display:flex;gap:10px;justify-content:center}button{font:14px inherit;border:0;border-radius:8px;padding:9px 18px;cursor:pointer;background:#2a6ff0;color:#fff}' +
+      'button.sec{background:rgba(127,127,127,.2);color:inherit}button:hover{filter:brightness(1.08)}' +
+      '.brand{margin-top:26px;font-size:11px;letter-spacing:1px;color:#6b7280;text-transform:uppercase}.detail{font:11px ui-monospace,monospace;color:#6b7280;margin-top:14px;word-break:break-word}' +
+      '</style></head><body><div class="card"><div class="glyph">' + glyph + '</div><h1>' + htmlEsc(heading) + '</h1><p>' + htmlEsc(detail) + '</p>' +
+      '<div class="url">' + htmlEsc(url) + '</div><div class="btns"><button id="swf-retry">Retry</button><button class="sec" id="swf-back">Go back</button></div>' +
+      (raw && !status ? '<div class="detail">' + htmlEsc(raw.slice(0, 200)) + '</div>' : '') +
+      '<div class="brand">swfree</div></div></body>';
+    try {
+      if (core.dom) core.dom.resetFouc();
+      win.document.documentElement.innerHTML = htmlDoc;
+      const r = win.document.getElementById("swf-retry");
+      if (r) r.addEventListener("click", () => core.navigate(url, { replace: true }));
+      const b = win.document.getElementById("swf-back");
+      if (b) b.addEventListener("click", () => core.go(-1));
+    } catch {}
+  }
+
   async function render(url, opts) {
     const abs = opts.initial ? url : core.resolve(url);
     let headers = [];
@@ -210,10 +247,15 @@ export function boot() {
     if (opts.method === "POST") { if (opts.contentType) headers.push(["content-type", opts.contentType]); if (opts.body != null) body = (await core.bodyToBuffer(opts.body)); }
     let res;
     try { res = await bridge.request(abs, { method: opts.method || "GET", headers, body }); }
-    catch (e) { win.document.body && (win.document.body.innerHTML = "<pre style='font:14px monospace;padding:16px'>swfree: " + String(e) + "</pre>"); return; }
+    catch (e) { if (!opts.back) setUrl(abs, opts.replace); errorPage(abs, { message: String(e && e.message || e) }); notify(); return; }
     if (!opts.back) setUrl(abs, opts.replace);
     const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
     const type = ctype(res.headers);
+    if (res.status >= 400 && bytes.length < 512 && !(type && /text\/html|application\/xhtml/i.test(type) && bytes.length > 0)) {
+      errorPage(abs, { status: res.status, statusText: res.statusText });
+      notify();
+      return;
+    }
     if (type && !/text\/html|application\/xhtml/i.test(type)) {
       const b = win.URL.createObjectURL(new win.Blob([bytes], { type }));
       win.location.replace(b);
