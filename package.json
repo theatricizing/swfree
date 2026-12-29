@@ -1,0 +1,33 @@
+{
+  "name": "swfree",
+  "version": "0.1.0",
+  "description": "Service-worker-free web proxy: acorn-based client JS rewriting plus in-frame API shims over the proxy-transports interface, with a Scramjet-style frame API.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./runtime": "./src/runtime.js",
+    "./dist": "./dist/swfree.js"
+  },
+  "files": [
+    "src",
+    "dist"
+  ],
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "keywords": [
+    "proxy",
+    "no-service-worker",
+    "transport",
+    "proxy-transports",
+    "acorn",
+    "frame",
+    "rewriting"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5"
+  }
+}
