@@ -289,8 +289,14 @@ export function boot() {
 
   function execScript(s, rewritten) {
     const el = win.document.createElement("script");
-    el.textContent = rewritten;
-    if (s.external && s.src) { try { win.Object.defineProperty(el, "src", { get() { return s.src; }, configurable: true }); } catch {} }
+    if (s.external && s.src) {
+      const abs = core.resolve(s.src);
+      el.textContent = rewritten + "\n//# sourceURL=" + abs;
+      try { win.Object.defineProperty(el, "src", { get() { return abs; }, configurable: true }); } catch {}
+      try { const realGA = el.getAttribute; el.getAttribute = function (n) { return String(n).toLowerCase() === "src" ? abs : realGA.call(this, n); }; } catch {}
+    } else {
+      el.textContent = rewritten;
+    }
     (win.document.head || win.document.documentElement).appendChild(el);
     try { el.parentNode && el.parentNode.removeChild(el); } catch {}
     return Promise.resolve();

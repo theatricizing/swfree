@@ -8,9 +8,16 @@ export function installDom(core) {
   const doc = win.document;
 
   let pending = 0, scriptsPending = 0, revealed = false, quietTimer = null, hardTimer = null;
-  const QUIET = 300, HARD = 6000, SHEET_TIMEOUT = 8000;
+  const QUIET = 300, HARD = 10000, SHEET_TIMEOUT = 8000;
   const raf = win.requestAnimationFrame ? win.requestAnimationFrame.bind(win) : (fn) => win.setTimeout(fn, 16);
 
+  let fontQueue = [];
+  function flushFonts() {
+    const q = fontQueue; fontQueue = [];
+    let i = 0; const CONC = 4;
+    const next = () => { if (i >= q.length) return; const fn = q[i++]; Promise.resolve().then(fn).catch(() => {}).then(next); };
+    for (let k = 0; k < CONC; k++) next();
+  }
   function reveal() { try { const s = win.document.getElementById("swf-fouc"); if (s && s.parentNode) s.parentNode.removeChild(s); } catch {} }
   function clearQuiet() { if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; } }
   function doReveal() {
@@ -19,15 +26,29 @@ export function installDom(core) {
     clearQuiet();
     if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; }
     raf(() => raf(() => reveal()));
+    win.setTimeout(flushFonts, 250);
   }
+  function hasContent() {
+    try {
+      const b = win.document.body;
+      if (!b) return false;
+      let n = 0;
+      for (const el of b.querySelectorAll("*")) {
+        const t = el.tagName;
+        if (t !== "SCRIPT" && t !== "STYLE" && t !== "LINK" && t !== "TEMPLATE" && t !== "NOSCRIPT") { if (++n >= 8) return true; }
+      }
+      return false;
+    } catch { return false; }
+  }
+  function blocked() { return pending > 0 || (scriptsPending > 0 && !hasContent()); }
   function tick() {
     if (revealed) return;
     clearQuiet();
-    if (pending > 0 || scriptsPending > 0) return;
+    if (blocked()) return;
     quietTimer = win.setTimeout(() => {
       quietTimer = null;
       if (revealed) return;
-      if (pending > 0 || scriptsPending > 0) { tick(); return; }
+      if (blocked()) { tick(); return; }
       doReveal();
     }, QUIET);
   }
@@ -43,20 +64,51 @@ export function installDom(core) {
   }
   function holdScripts() { scriptsPending++; }
   function releaseScripts() { if (scriptsPending > 0) scriptsPending--; tick(); }
-  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } }
+  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } }
   function revealWhenStyled() { if (hardTimer) win.clearTimeout(hardTimer); hardTimer = win.setTimeout(() => doReveal(), HARD); tick(); }
 
   const relTo = (u, base) => { try { return new win.URL(u, base || core.currentUrl()).href; } catch { return String(u); } };
 
-  async function blobifyCss(cssText, baseUrl, depth) {
+  function deferFontFace(body, baseUrl) {
+    try {
+      const famM = body.match(/font-family\s*:\s*(['"]?)([^;'"}]+)\1/i);
+      if (!famM) return false;
+      const family = famM[2].trim();
+      const urls = [...body.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)(?:\s*format\(\s*(['"]?)([^'")]+)\3\s*\))?/gi)];
+      const net = urls.filter((u) => !/^(data:|blob:|about:)/i.test(u[2]));
+      if (!net.length) return false;
+      const pick = net.find((u) => /woff2/i.test((u[4] || "") + u[2])) || net[0];
+      const abs = relTo(pick[2], baseUrl);
+      const desc = {};
+      const g = (re) => { const m = body.match(re); return m ? m[1].trim() : null; };
+      const w = g(/font-weight\s*:\s*([^;}]+)/i); if (w) desc.weight = w;
+      const st = g(/font-style\s*:\s*([^;}]+)/i); if (st) desc.style = st;
+      const str = g(/font-stretch\s*:\s*([^;}]+)/i); if (str) desc.stretch = str;
+      const ur = g(/unicode-range\s*:\s*([^;}]+)/i); if (ur) desc.unicodeRange = ur;
+      const di = g(/font-display\s*:\s*([^;}]+)/i); if (di) desc.display = di;
+      fontQueue.push(() => core.bridge.request(abs).then((res) => {
+        const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+        const type = ctype(res.headers, "font/woff2");
+        const blob = win.URL.createObjectURL(new win.Blob([bytes], { type }));
+        const ff = new win.FontFace(family.replace(/^['"]|['"]$/g, ""), "url(" + blob + ")", desc);
+        return ff.load().then(() => { try { win.document.fonts.add(ff); } catch {} });
+      }));
+      return true;
+    } catch { return false; }
+  }
+
+  async function blobifyCss(cssText, baseUrl, depth, fast) {
     if (!cssText || (depth || 0) > 4) return cssText;
     const skip = /^(data:|blob:|about:|#)/i;
+    if (win.FontFace && win.document.fonts) {
+      cssText = cssText.replace(/@font-face\s*\{([^}]*)\}/gi, (block, body) => (deferFontFace(body, baseUrl) ? "" : block));
+    }
+    const imports = new Set();
+    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (skip.test(u) ? 0 : imports.add(relTo(u, baseUrl)), m));
     const absSet = new Set();
     const collect = (u) => { if (!skip.test(u)) absSet.add(relTo(u, baseUrl)); };
     cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (collect(u), m));
-    cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => (collect(u), m));
-    const imports = new Set();
-    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (skip.test(u) ? 0 : imports.add(relTo(u, baseUrl)), m));
+    if (!fast) cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => (collect(u), m));
     const map = {};
     await Promise.all([...absSet].map(async (abs) => {
       try {
@@ -64,7 +116,7 @@ export function installDom(core) {
         let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
         let type = ctype(res.headers, "application/octet-stream");
         if (imports.has(abs) || /text\/css/i.test(type)) {
-          const inner = await blobifyCss(new TextDecoder().decode(bytes), abs, (depth || 0) + 1);
+          const inner = await blobifyCss(new TextDecoder().decode(bytes), abs, (depth || 0) + 1, fast);
           bytes = new TextEncoder().encode(inner);
           type = "text/css";
         }
@@ -78,17 +130,23 @@ export function installDom(core) {
     });
     out = out.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => {
       if (skip.test(u)) return m;
+      if (fast) return 'url("data:,")';
       const b = map[relTo(u, baseUrl)];
       return b ? "url(" + b + ")" : m;
     });
     return out;
   }
 
-  async function blobFor(abs, asCss, asJs) {
+  async function blobFor(abs, asCss, asJs, onSwap) {
     const res = await core.bridge.request(abs, { dest: asCss ? "style" : asJs ? "script" : "fetch" });
     let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
     let type = ctype(res.headers, asJs ? "text/javascript" : asCss ? "text/css" : "application/octet-stream");
-    if (asCss) { bytes = new TextEncoder().encode(await blobifyCss(new TextDecoder().decode(bytes), abs, 0)); type = "text/css"; }
+    if (asCss) {
+      const text = new TextDecoder().decode(bytes);
+      bytes = new TextEncoder().encode(await blobifyCss(text, abs, 0, true));
+      type = "text/css";
+      if (onSwap) fontQueue.push(() => blobifyCss(text, abs, 0, false).then((full) => { try { onSwap(win.URL.createObjectURL(new win.Blob([new TextEncoder().encode(full)], { type: "text/css" }))); } catch {} }));
+    }
     else if (asJs) { bytes = new TextEncoder().encode(core.rewrite(new TextDecoder().decode(bytes))); type = "text/javascript"; }
     return win.URL.createObjectURL(new win.Blob([bytes], { type }));
   }
@@ -131,7 +189,7 @@ export function installDom(core) {
         el.__swfDone = 1;
         if (rel.includes("stylesheet")) {
           const done = trackSheet(el);
-          try { el.href = await blobFor(href, true, false); } catch { if (done) done(); }
+          try { el.href = await blobFor(href, true, false, (u) => { try { el.href = u; } catch {} }); } catch { if (done) done(); }
         }
         else if (rel.includes("preload") || rel.includes("modulepreload") || rel.includes("prefetch")) { el.removeAttribute("data-swf-href"); }
         else { try { el.href = await blobFor(href, false, false); } catch {} }
@@ -203,8 +261,9 @@ export function installDom(core) {
         this.__swfRealUrl = abs;
         if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs)); return; }
         let done = null;
+        const self = this;
         if (css && this.tagName && this.tagName.toLowerCase() === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet")) done = trackSheet(this);
-        blobFor(abs, css, js).then((b) => d.set.call(this, b)).catch(() => { if (done) done(); });
+        blobFor(abs, css, js, css ? (u) => { try { d.set.call(self, u); } catch {} } : null).then((b) => d.set.call(this, b)).catch(() => { if (done) done(); });
       },
     });
   }
@@ -240,11 +299,24 @@ export function installDom(core) {
       const asJs = tag === "script";
       const asCss = tag === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet");
       let done = asCss ? trackSheet(this) : null;
-      blobFor(abs, asCss, asJs).then((b) => realSetAttribute.call(this, name, b)).catch(() => { if (done) done(); });
+      const self = this;
+      blobFor(abs, asCss, asJs, asCss ? (u) => { try { realSetAttribute.call(self, name, u); } catch {} } : null).then((b) => realSetAttribute.call(this, name, b)).catch(() => { if (done) done(); });
       return;
     }
     return realSetAttribute.call(this, name, value);
   }, "setAttribute");
+
+  try {
+    if (win.Navigator && win.Navigator.prototype) {
+      win.Navigator.prototype.sendBeacon = core.native.label(function sendBeacon(url, data) {
+        try {
+          const abs = core.resolve(String(url));
+          core.fetch(abs, { method: "POST", body: data == null ? "" : data, keepalive: true, mode: "no-cors" }).catch(() => {});
+        } catch {}
+        return true;
+      }, "sendBeacon");
+    }
+  } catch {}
 
   const mo = new win.MutationObserver((muts) => {
     for (const m of muts) for (const node of m.addedNodes) if (node.nodeType === 1) processTree(node);
