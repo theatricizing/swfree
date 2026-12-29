@@ -5,6 +5,10 @@ A service-worker-free web proxy. It rewrites a page's JavaScript with an [acorn]
 > ## ⚠️ Alpha
 > swfree is **early alpha**. It is a from-scratch experiment and **most real websites will not work yet** — expect broken layouts, failed logins, dead scripts, and sites that render blank. Simple and static pages work best. Do not rely on it for anything. Interfaces will change without notice.
 
+## Live demo
+
+A hosted instance runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`epoxy-transport`](https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport) over Wisp (real client-side TLS, no service worker). It's a best-effort alpha demo: it may be slow, break on many sites, or go down. Please don't abuse it.
+
 ## Why no service worker
 
 Service workers are easy to detect, get unregistered by some filters, and need a secure context + scope gymnastics. swfree does all of its work inside the page:
