@@ -127,12 +127,71 @@ export function installShims(core) {
   sf.location = location;
   sf.window = windowProxy;
   sf.document = documentProxy;
-  sf.top = windowProxy;
-  sf.parent = windowProxy;
+  const forceStarPM = (realWin) => {
+    if (!realWin || (typeof realWin !== "object" && typeof realWin !== "function")) return realWin;
+    return new Proxy(realWin, {
+      get(t, k) {
+        if (k === "postMessage") {
+          return lbl(function postMessage(message, targetOrigin, transfer) {
+            try { return t.postMessage(message, "*", transfer); }
+            catch { try { return t.postMessage(message, targetOrigin, transfer); } catch {} }
+          }, "postMessage");
+        }
+        let v;
+        try { v = t[k]; } catch { return undefined; }
+        return typeof v === "function" ? v.bind(t) : v;
+      },
+      set(t, k, v) { try { t[k] = v; } catch {} return true; },
+    });
+  };
+
+  if (core.nested) {
+    sf.parent = forceStarPM(win.parent);
+    sf.top = forceStarPM(win.top);
+  } else {
+    sf.top = windowProxy;
+    sf.parent = windowProxy;
+  }
 
   sf.postMessage = lbl(function postMessage(message, targetOrigin, transfer) {
     return win.postMessage(message, "*", transfer);
   }, "postMessage");
+
+  const realAEL = win.addEventListener.bind(win);
+  const realREL = win.removeEventListener.bind(win);
+  const appMsgHandlers = new Set();
+  let appOnMessage = null;
+  const proxOrigin = () => { try { return new win.URL(core.currentUrl()).origin; } catch { return null; } };
+  function dispatchMsg(e) {
+    const d = e.data;
+    if (d && (d.__swf || d.__swfw)) return;
+    const po = proxOrigin();
+    let ev = e;
+    if (po && e.origin !== po) {
+      try { ev = new win.MessageEvent("message", { data: d, origin: po, source: e.source, ports: e.ports, lastEventId: e.lastEventId }); }
+      catch { ev = e; }
+    }
+    for (const h of appMsgHandlers) {
+      try { typeof h === "function" ? h.call(windowProxy, ev) : (h && h.handleEvent && h.handleEvent(ev)); } catch {}
+    }
+    if (appOnMessage) { try { appOnMessage.call(windowProxy, ev); } catch {} }
+  }
+  try { realAEL("message", dispatchMsg); } catch {}
+  win.addEventListener = lbl(function addEventListener(type, handler, opts) {
+    if (type === "message" && handler) { appMsgHandlers.add(handler); return; }
+    return realAEL(type, handler, opts);
+  }, "addEventListener");
+  win.removeEventListener = lbl(function removeEventListener(type, handler, opts) {
+    if (type === "message" && handler) { appMsgHandlers.delete(handler); return; }
+    return realREL(type, handler, opts);
+  }, "removeEventListener");
+  try {
+    Object.defineProperty(win, "onmessage", {
+      configurable: true,
+      get() { return appOnMessage; },
+      set(v) { appOnMessage = typeof v === "function" ? v : null; },
+    });
+  } catch {}
 
   sf.fetch = lbl(function fetch(input, init) {
     return core.fetch(input, init);

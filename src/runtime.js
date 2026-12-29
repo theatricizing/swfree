@@ -27,7 +27,8 @@ export function boot() {
   const historyStack = [];
   let historyIdx = -1;
 
-  const core = { realWindow: win, sf: {} };
+  const core = { realWindow: win, sf: {}, nested: !!cfg.nested };
+  const realAEL = win.addEventListener.bind(win);
   const bridge = makeBridge(win, win.parent, secret);
 
   function defaultCookiePath(pathname) {
@@ -408,6 +409,24 @@ export function boot() {
 
   async function render(url, opts) {
     const abs = opts.initial ? url : core.resolve(url);
+    if (!abs || abs === "about:blank" || /^about:/i.test(abs)) {
+      const blankUrl = abs || "about:blank";
+      if (!opts.back) setUrl(blankUrl, opts.replace);
+      else { currentUrlVal = blankUrl; if (historyIdx >= 0) historyStack[historyIdx] = blankUrl; }
+      try {
+        const parsed = rewriteHtmlDoc("<!DOCTYPE html><html><head></head><body></body></html>", core);
+        core.setImportMap(parsed.importmap);
+        if (core.dom) core.dom.resetFouc();
+        const root = win.document.importNode(parsed.doc.documentElement, true);
+        win.document.replaceChild(root, win.document.documentElement);
+        core.processTree(win.document.documentElement);
+        if (core.dom) core.dom.revealWhenStyled();
+        win.document.dispatchEvent(new win.Event("DOMContentLoaded", { bubbles: true }));
+        win.dispatchEvent(new win.Event("load"));
+      } catch {}
+      notify();
+      return;
+    }
     let headers = [];
     let body = null;
     if (opts.method === "POST") { if (opts.contentType) headers.push(["content-type", opts.contentType]); if (opts.body != null) body = (await core.bodyToBuffer(opts.body)); }
@@ -500,7 +519,7 @@ export function boot() {
     return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
       ";window.__swfRuntimeSrc=" + esc(RUNTIME_SRC) + ";(0,eval)(window.__swfRuntimeSrc);swfree.boot();</scr" + "ipt></head><body></body></html>";
   }
-  core.bootUrlFor = (abs) => win.URL.createObjectURL(new win.Blob([bootstrapHtml(abs, false)], { type: "text/html" }));
+  core.bootUrlFor = (abs, nested) => win.URL.createObjectURL(new win.Blob([bootstrapHtml(abs, !!nested)], { type: "text/html" }));
   core.injectChild = (iframe) => { try { iframe.srcdoc = bootstrapHtml("about:blank", true); } catch {} };
 
   const native = installNativeHide(core);
@@ -535,6 +554,16 @@ export function boot() {
   try {
     win.Object.defineProperty(win.document, "referrer", { configurable: true, get() { return core.referrer(); } });
   } catch {}
+  try {
+    win.Object.defineProperty(win.document, "location", {
+      configurable: true,
+      get() { return core.sf.location; },
+      set(v) { core.navigate(String(v)); },
+    });
+  } catch {}
+  for (const k of ["URL", "documentURI", "baseURI"]) {
+    try { win.Object.defineProperty(win.document, k, { configurable: true, get() { return core.currentUrl(); } }); } catch {}
+  }
 
   const dom = installDom(core);
   core.dom = dom;
@@ -566,7 +595,7 @@ export function boot() {
     win.document.writeln = native.label(function writeln() { swfWrite(Array.prototype.join.call(arguments, "") + "\n"); }, "writeln");
   } catch {}
 
-  win.addEventListener("message", (e) => {
+  realAEL("message", (e) => {
     const d = e.data;
     if (!d || d.__swf !== secret) return;
     if (d.kind === "cmd") {

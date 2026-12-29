@@ -180,13 +180,6 @@ export function installDom(core) {
     if (!el || el.nodeType !== 1 || el.__swfDone) return;
     const tag = el.tagName.toLowerCase();
 
-    if (tag === "script" && el.hasAttribute && el.hasAttribute("data-swf-neutralized")) {
-      mark(el, "__swfDone", 1);
-      el.removeAttribute("data-swf-neutralized");
-      el.removeAttribute("data-swf-src");
-      return;
-    }
-
     if (tag === "iframe") { mark(el, "__swfDone", 1); hookFrameEl(el); el.removeAttribute("data-swf-src"); return; }
 
     if (tag === "a" || tag === "area") {
@@ -277,7 +270,7 @@ export function installDom(core) {
     try {
       if (iframe.__swfRealUrl || (iframe.getAttribute && iframe.getAttribute("src")) || (iframe.getAttribute && iframe.getAttribute("srcdoc"))) return;
       const abs = iframe.getAttribute && iframe.getAttribute("data-swf-src");
-      if (abs) iframe.setAttribute("src", core.bootUrlFor(abs));
+      if (abs) iframe.setAttribute("src", core.bootUrlFor(abs, true));
       else core.injectChild(iframe);
     } catch {}
   }
@@ -295,7 +288,7 @@ export function installDom(core) {
         if (/^(data:|blob:|about:|javascript:|#)/i.test(v)) { mark(this, "__swfRealUrl", null); return d.set.call(this, value); }
         const abs = core.resolve(v);
         mark(this, "__swfRealUrl", abs);
-        if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs)); return; }
+        if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs, true)); return; }
         let done = null;
         const self = this;
         if (css && this.tagName && this.tagName.toLowerCase() === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet")) done = trackSheet(this);
@@ -330,7 +323,7 @@ export function installDom(core) {
         realSetAttribute.call(this, "data-swf-href", abs);
         return realSetAttribute.call(this, "href", "javascript:void(0)");
       }
-      if (tag === "iframe") return realSetAttribute.call(this, name, core.bootUrlFor(core.resolve(String(value))));
+      if (tag === "iframe") return realSetAttribute.call(this, name, core.bootUrlFor(core.resolve(String(value)), true));
       const abs = core.resolve(String(value));
       const asJs = tag === "script";
       const asCss = tag === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet");

@@ -1,15 +1,28 @@
 const WORKER_PRELUDE = `(function(){
-  var __id=0, __cbs={};
+  var __id=0, __cbs={}, __buf=[], __ready=false;
   self.addEventListener("message", function(e){
-    var d=e.data; if(!d||!d.__swfw) return;
-    if(d.kind==="net-response"&&__cbs[d.id]){__cbs[d.id](d);delete __cbs[d.id];}
+    var d=e.data;
+    if(d&&d.__swfw){
+      if(d.kind==="net-response"){ if(__cbs[d.id]){__cbs[d.id](d);delete __cbs[d.id];} return; }
+      if(d.kind==="load-source"){
+        __ready=true;
+        try{
+          if(d.module){ var bu=self.URL.createObjectURL(new self.Blob([d.code],{type:"application/javascript"})); self.$sf["import"](bu); }
+          else if(d.code){ (0,eval)(d.code); }
+        }catch(err){ try{self.console&&self.console.error("swf worker load error",err);}catch(e2){} }
+        var b=__buf; __buf=[];
+        for(var i=0;i<b.length;i++){ try{ self.dispatchEvent(new self.MessageEvent("message",{data:b[i].data,ports:b[i].ports||[]})); }catch(e3){} }
+        return;
+      }
+    }
+    if(!__ready){ __buf.push({data:e.data,ports:e.ports}); if(e.stopImmediatePropagation) e.stopImmediatePropagation(); }
   });
   function relay(url,opts){return new Promise(function(res,rej){var id=++__id;__cbs[id]=function(m){m.error?rej(new Error(m.error)):res(m);};self.postMessage({__swfw:1,kind:"net-request",id:id,url:url,opts:opts||{}});});}
   var realFetch=self.fetch?self.fetch.bind(self):null;
   self.$sf={
     resolve:function(u){try{return new URL(u, self.__swfBase).href;}catch(e){return u;}},
     window:self, location:{href:self.__swfBase, toString:function(){return self.__swfBase;}},
-    fetch:function(input,init){var u=self.$sf.resolve(typeof input==="string"?input:input.url);return relay(u,{method:(init&&init.method)||"GET"}).then(function(m){return new Response(m.body,{status:m.status,statusText:m.statusText,headers:m.headers});});},
+    fetch:function(input,init){var u=self.$sf.resolve(typeof input==="string"?input:(input&&input.url));return relay(u,{method:(init&&init.method)||"GET"}).then(function(m){return new Response(m.body,{status:m.status,statusText:m.statusText,headers:m.headers});});},
     importScripts:function(){for(var i=0;i<arguments.length;i++){try{var x=new XMLHttpRequest();x.open("GET",self.$sf.resolve(arguments[i]),false);x.send();(0,eval)(x.responseText);}catch(e){}}},
     js:function(c){return c;}, eval:function(c){return (0,eval)(c);}, Function:self.Function,
     postMessage:self.postMessage.bind(self), Worker:self.Worker, SharedWorker:self.SharedWorker,
@@ -25,7 +38,8 @@ export function makeWorker(core, shared) {
 
   const Ctor = function (scriptUrl, options) {
     const abs = core.resolve(String(scriptUrl));
-    const blobUrl = buildWorkerBlob(core, abs, options && options.type === "module");
+    const isModule = !!(options && options.type === "module");
+    const blobUrl = buildBootstrapBlob(core, abs);
     const w = new RealWorker(blobUrl, options);
     const target = shared ? w.port : w;
     target.addEventListener("message", (e) => {
@@ -37,23 +51,49 @@ export function makeWorker(core, shared) {
       );
     });
     if (shared && target.start) target.start();
+    (async () => {
+      let code = "";
+      try {
+        code = await fetchText(core, abs);
+        code = await inlineImports(core, code, abs, 0);
+        code = core.rewrite(code);
+      } catch {}
+      try { target.postMessage({ __swfw: 1, kind: "load-source", code, module: isModule }); } catch {}
+    })();
     return w;
   };
   Ctor.prototype = RealWorker.prototype;
   return Ctor;
 }
 
-function buildWorkerBlob(core, absUrl, isModule) {
-  let src = "";
-  try {
-    const xhr = new core.realWindow.XMLHttpRequest();
-    xhr.open("GET", absUrl, false);
-    xhr.send();
-    src = xhr.responseText;
-  } catch {}
-  const rewritten = core.rewrite(src);
+async function fetchText(core, url) {
+  const res = await core.bridge.request(url, {});
+  try { return new core.realWindow.TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0))); } catch { return ""; }
+}
+
+async function inlineImports(core, code, baseUrl, depth) {
+  if (depth > 6 || !code) return code;
+  const re = /importScripts\s*\(\s*(['"])([^'"\\]+)\1\s*\)/g;
+  const found = [];
+  let m;
+  while ((m = re.exec(code))) {
+    let abs;
+    try { abs = new core.realWindow.URL(m[2], baseUrl).href; } catch { continue; }
+    found.push({ match: m[0], abs });
+  }
+  for (const f of found) {
+    try {
+      let sub = await fetchText(core, f.abs);
+      sub = await inlineImports(core, sub, f.abs, depth + 1);
+      code = code.split(f.match).join(";\n" + sub + ";\n");
+    } catch {}
+  }
+  return code;
+}
+
+function buildBootstrapBlob(core, absUrl) {
   const head = 'self.__swfBase=' + JSON.stringify(absUrl) + ';\n' + WORKER_PRELUDE + '\n';
-  const blob = new core.realWindow.Blob([head + rewritten], { type: "application/javascript" });
+  const blob = new core.realWindow.Blob([head], { type: "application/javascript" });
   return core.realWindow.URL.createObjectURL(blob);
 }
 
