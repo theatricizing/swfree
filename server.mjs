@@ -8,6 +8,8 @@ const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
 const HOST = process.argv[3] || process.env.HOST || "0.0.0.0";
 
+wisp.options.port_whitelist = [80, 443];
+
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8",
   ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
