@@ -27,11 +27,49 @@ export function installDom(core) {
   function resetFouc() { styleTotal = 0; styleDone = 0; revealed = false; if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; } if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } }
   function revealWhenStyled() { hardTimer = win.setTimeout(() => doReveal(), 10000); scheduleReveal(); }
 
+  const relTo = (u, base) => { try { return new win.URL(u, base || core.currentUrl()).href; } catch { return String(u); } };
+
+  async function blobifyCss(cssText, baseUrl, depth) {
+    if (!cssText || (depth || 0) > 4) return cssText;
+    const skip = /^(data:|blob:|about:|#)/i;
+    const absSet = new Set();
+    const collect = (u) => { if (!skip.test(u)) absSet.add(relTo(u, baseUrl)); };
+    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (collect(u), m));
+    cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => (collect(u), m));
+    const imports = new Set();
+    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (skip.test(u) ? 0 : imports.add(relTo(u, baseUrl)), m));
+    const map = {};
+    await Promise.all([...absSet].map(async (abs) => {
+      try {
+        const res = await core.bridge.request(abs);
+        let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+        let type = ctype(res.headers, "application/octet-stream");
+        if (imports.has(abs) || /text\/css/i.test(type)) {
+          const inner = await blobifyCss(new TextDecoder().decode(bytes), abs, (depth || 0) + 1);
+          bytes = new TextEncoder().encode(inner);
+          type = "text/css";
+        }
+        map[abs] = win.URL.createObjectURL(new win.Blob([bytes], { type }));
+      } catch { map[abs] = null; }
+    }));
+    let out = cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => {
+      if (skip.test(u)) return m;
+      const b = map[relTo(u, baseUrl)];
+      return b ? "@import url(" + b + ")" : m;
+    });
+    out = out.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => {
+      if (skip.test(u)) return m;
+      const b = map[relTo(u, baseUrl)];
+      return b ? "url(" + b + ")" : m;
+    });
+    return out;
+  }
+
   async function blobFor(abs, asCss, asJs) {
     const res = await core.bridge.request(abs);
     let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
     let type = ctype(res.headers, asJs ? "text/javascript" : asCss ? "text/css" : "application/octet-stream");
-    if (asCss) { bytes = new TextEncoder().encode(core.rewriteCss(new TextDecoder().decode(bytes))); type = "text/css"; }
+    if (asCss) { bytes = new TextEncoder().encode(await blobifyCss(new TextDecoder().decode(bytes), abs, 0)); type = "text/css"; }
     else if (asJs) { bytes = new TextEncoder().encode(core.rewrite(new TextDecoder().decode(bytes))); type = "text/javascript"; }
     return win.URL.createObjectURL(new win.Blob([bytes], { type }));
   }
@@ -46,6 +84,22 @@ export function installDom(core) {
       const h = el.getAttribute("href");
       if (h && !/^(javascript:|blob:|data:|mailto:|tel:|#)/i.test(h)) el.setAttribute("href", h);
       return;
+    }
+
+    if (tag === "style") {
+      if (!el.__swfCss && el.textContent && /url\(|@import/i.test(el.textContent)) {
+        el.__swfCss = 1;
+        blobifyCss(el.textContent, core.currentUrl(), 0).then((c) => { el.textContent = c; }).catch(() => {});
+      }
+      return;
+    }
+
+    if (el.getAttribute) {
+      const sa = el.getAttribute("style");
+      if (sa && !el.__swfStyle && /url\(/i.test(sa)) {
+        el.__swfStyle = 1;
+        blobifyCss(sa, core.currentUrl(), 0).then((s) => el.setAttribute("style", s)).catch(() => {});
+      }
     }
 
     const srcset = el.getAttribute && el.getAttribute("data-swf-srcset");

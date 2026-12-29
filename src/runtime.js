@@ -204,6 +204,32 @@ export function boot() {
   core.dom = dom;
   core.processTree = dom.processTree;
 
+  try {
+    if (win.ServiceWorkerContainer) {
+      const stubReg = () => Promise.resolve({ installing: null, waiting: null, active: null, scope: core.currentUrl(), update() { return Promise.resolve(); }, unregister() { return Promise.resolve(true); }, addEventListener() {}, removeEventListener() {} });
+      win.ServiceWorkerContainer.prototype.register = native.label(function register() { return stubReg(); }, "register");
+      win.ServiceWorkerContainer.prototype.getRegistration = native.label(function getRegistration() { return Promise.resolve(undefined); }, "getRegistration");
+      win.ServiceWorkerContainer.prototype.getRegistrations = native.label(function getRegistrations() { return Promise.resolve([]); }, "getRegistrations");
+    }
+  } catch {}
+
+  function swfWrite() {
+    const html = Array.prototype.join.call(arguments, "");
+    if (!html) return;
+    try {
+      const parsed = rewriteHtmlDoc("<body>" + html + "</body>", core);
+      const body = win.document.body || win.document.documentElement;
+      const src = parsed.doc.body || parsed.doc.documentElement;
+      while (src.firstChild) body.appendChild(win.document.importNode(src.firstChild, true));
+      core.processTree(body);
+      for (const s of parsed.scripts) runScript(s);
+    } catch {}
+  }
+  try {
+    win.document.write = native.label(swfWrite, "write");
+    win.document.writeln = native.label(function writeln() { swfWrite(Array.prototype.join.call(arguments, "") + "\n"); }, "writeln");
+  } catch {}
+
   win.addEventListener("message", (e) => {
     const d = e.data;
     if (!d || d.__swf !== secret) return;

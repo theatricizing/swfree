@@ -22,6 +22,12 @@ export function rewriteHtmlDoc(html, core) {
 
     for (const s of STRIP) if (el.hasAttribute(s)) el.removeAttribute(s);
 
+    if (tag === "meta") {
+      const he = (el.getAttribute("http-equiv") || "").toLowerCase();
+      if (he === "content-security-policy" || he === "content-security-policy-report-only" || he === "x-frame-options") { el.remove(); continue; }
+    }
+    if (tag === "base") { el.remove(); continue; }
+
     for (const attr in URL_ATTRS) {
       if (!URL_ATTRS[attr].includes(tag)) continue;
       if (!el.hasAttribute(attr)) continue;
