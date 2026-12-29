@@ -20,6 +20,9 @@ const IDENT_MAP = {
   EventSource: NS + ".EventSource",
   fetch: NS + ".fetch",
   XMLHttpRequest: NS + ".XMLHttpRequest",
+  localStorage: NS + ".localStorage",
+  sessionStorage: NS + ".sessionStorage",
+  indexedDB: NS + ".indexedDB",
 };
 
 const PARSE_OPTS = {

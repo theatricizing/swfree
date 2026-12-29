@@ -4,6 +4,7 @@ import { makeFetch, makeXHR, makeWebSocket, makeEventSource } from "./client/net
 import { installDom } from "./client/dom.js";
 import { makeWorker, makeImportScripts } from "./client/worker.js";
 import { installSwEmu } from "./client/swemu.js";
+import { installStorage } from "./client/storage.js";
 import { installNativeHide } from "./client/nativehide.js";
 import { rewriteJs, findModuleSources } from "./rewrite/js.js";
 import { rewriteCss } from "./rewrite/css.js";
@@ -112,6 +113,7 @@ export function boot() {
       if (cookies.length >= 400) cookies.shift();
       cookies.push(entry);
     }
+    try { schedulePersist(); } catch {}
   }
 
   function cookieHeaderFor(targetUrl, forJs) {
@@ -230,6 +232,22 @@ export function boot() {
   core.bridge = bridge;
 
   core.currentUrl = () => currentUrlVal;
+
+  core.storage = installStorage(core);
+  try {
+    const now = Date.now();
+    for (const c of core.storage.loadCookies()) {
+      if (!c || !c.name) continue;
+      if (c.expiresAt == null) c.expiresAt = Infinity;
+      if (c.expiresAt > now) cookies.push(c);
+    }
+  } catch {}
+  let persistT = null;
+  function schedulePersist() {
+    if (persistT) return;
+    persistT = setTimeout(() => { persistT = null; try { core.storage.saveCookies(cookies); } catch {} }, 400);
+  }
+
   core.referrer = () => lastUrlVal;
   core.resolve = (ref, asWs) => {
     try {

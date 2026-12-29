@@ -86,6 +86,7 @@ frame.destroy();
 
 - Acorn JS rewrite (scope-aware) of `location`, `window`/`self`/`globalThis`/`top`/`parent`, `history`, `postMessage`, `eval` (kept as direct eval, arg rewritten), `new Function`, dynamic `import()`, `fetch`/`XMLHttpRequest`/`WebSocket`/`EventSource`/`Worker`/`SharedWorker`/`importScripts`.
 - `$sf` shims: a `location` proxy that reports the **proxied** URL, window/document proxies, and `fetch`/XHR/WebSocket/EventSource/history over the transport bridge.
+- **Per-origin storage isolation:** `localStorage`, `sessionStorage`, and `IndexedDB` are namespaced by the *proxied* site's origin (backed by the real stores with a `swf:…:<origin>:` prefix), so sites don't collide or leak into each other or the host page; and a persistent cookie jar (domain/path/secure/httpOnly/expiry aware) is kept across reloads. Workers and the emulated SW share the same per-origin IDB namespace as their page.
 - HTML + CSS rewriting, resource blobbing through the transport, and a `MutationObserver` for dynamically-inserted nodes.
 - Links are neutralized to `javascript:void(0)` with the real target stashed on `data-swf-href`, so a missed click (or middle-click / open-in-new-tab) can't reach the real origin; navigation is driven from the stash.
 - A FOUC guard that keeps the page hidden until stylesheets apply.
@@ -101,7 +102,7 @@ Pass `emulateServiceWorker: true` to `createFrame` (the demo exposes it as `?swe
 const frame = createFrame(target, { transport, emulateServiceWorker: true });
 ```
 
-> **⚠️ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); `caches` live in-memory for the session (the frame's opaque origin rules out persistent IndexedDB-backed storage); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
+> **⚠️ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); the SW's `caches` live in-memory for the worker's lifetime (not persisted to disk); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
 
 ## Known limitations (alpha)
 

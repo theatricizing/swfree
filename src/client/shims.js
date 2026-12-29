@@ -53,6 +53,9 @@ export function installShims(core) {
     open: (u, ...rest) => core.openWindow(u, ...rest),
     get document() { return sf.document || win.document; },
     get history() { return sf.history; },
+    get localStorage() { return sf.localStorage; },
+    get sessionStorage() { return sf.sessionStorage; },
+    get indexedDB() { return sf.indexedDB; },
   };
 
   function memberGetter(target) {
@@ -206,6 +209,12 @@ export function installShims(core) {
   sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
 
   sf.history = core.makeHistory();
+
+  if (core.storage) {
+    if (core.storage.localStorage) sf.localStorage = core.storage.localStorage;
+    if (core.storage.sessionStorage) sf.sessionStorage = core.storage.sessionStorage;
+    if (core.storage.indexedDB) sf.indexedDB = core.storage.indexedDB;
+  }
 
   sf.js = function (code) { return core.rewrite(code); };
   sf.eval = lbl(function (code) {
