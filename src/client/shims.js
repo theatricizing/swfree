@@ -2,6 +2,9 @@ export function installShims(core) {
   const win = core.realWindow;
   const sf = core.sf;
 
+  const lbl = (fn, name) => (core.native && core.native.label ? core.native.label(fn, name) : fn);
+  const isHidden = (p) => typeof p === "string" && core.native && core.native.isHidden && core.native.isHidden(p);
+
   const LOCATION_KEYS = ["href", "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"];
 
   function makeLocation() {
@@ -20,12 +23,12 @@ export function installShims(core) {
         },
       });
     }
-    loc.assign = (u) => core.navigate(core.resolve(String(u)));
-    loc.replace = (u) => core.navigate(core.resolve(String(u)), { replace: true });
-    loc.reload = () => core.navigate(core.currentUrl(), { replace: true });
-    loc.toString = () => read().href;
+    loc.assign = lbl(function assign(u) { return core.navigate(core.resolve(String(u))); }, "assign");
+    loc.replace = lbl(function replace(u) { return core.navigate(core.resolve(String(u)), { replace: true }); }, "replace");
+    loc.reload = lbl(function reload() { return core.navigate(core.currentUrl(), { replace: true }); }, "reload");
+    loc.toString = lbl(function toString() { return read().href; }, "toString");
     loc[Symbol.toPrimitive] = () => read().href;
-    loc.valueOf = () => read().href;
+    loc.valueOf = lbl(function valueOf() { return read().href; }, "valueOf");
     try { loc.ancestorOrigins = { length: 0, item: () => null, contains: () => false }; } catch {}
     return loc;
   }
@@ -79,7 +82,20 @@ export function installShims(core) {
       t[p] = v;
       return true;
     },
-    has(t, p) { return p in t; },
+    has(t, p) {
+      if (isHidden(p)) {
+        const d = Object.getOwnPropertyDescriptor(t, p);
+        if (!d || d.configurable) return false;
+      }
+      return p in t;
+    },
+    ownKeys(t) {
+      return Reflect.ownKeys(t).filter((k) => {
+        if (!isHidden(k)) return true;
+        const d = Object.getOwnPropertyDescriptor(t, k);
+        return Boolean(d && !d.configurable);
+      });
+    },
   });
 
   const docTraps = {
@@ -114,36 +130,37 @@ export function installShims(core) {
   sf.top = windowProxy;
   sf.parent = windowProxy;
 
-  sf.postMessage = function (message, targetOrigin, transfer) {
+  sf.postMessage = lbl(function postMessage(message, targetOrigin, transfer) {
     return win.postMessage(message, "*", transfer);
-  };
+  }, "postMessage");
 
-  sf.fetch = function (input, init) {
+  sf.fetch = lbl(function fetch(input, init) {
     return core.fetch(input, init);
-  };
+  }, "fetch");
 
-  sf.XMLHttpRequest = core.makeXHR();
-  sf.WebSocket = core.makeWebSocket();
-  sf.EventSource = core.makeEventSource();
-  sf.Worker = core.makeWorker(false);
+  sf.XMLHttpRequest = lbl(core.makeXHR(), "XMLHttpRequest");
+  sf.WebSocket = lbl(core.makeWebSocket(), "WebSocket");
+  sf.EventSource = lbl(core.makeEventSource(), "EventSource");
+  sf.Worker = lbl(core.makeWorker(false), "Worker");
   sf.SharedWorker = core.makeWorker(true);
-  sf.importScripts = core.makeImportScripts();
+  if (sf.SharedWorker) lbl(sf.SharedWorker, "SharedWorker");
+  sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
 
   sf.history = core.makeHistory();
 
   sf.js = function (code) { return core.rewrite(code); };
-  sf.eval = function (code) {
+  sf.eval = lbl(function (code) {
     if (typeof code !== "string") return code;
     return win.eval(core.rewrite(code));
-  };
+  }, "eval");
   const RealFunction = win.Function;
-  sf.Function = function (...args) {
+  sf.Function = lbl(function Function(...args) {
     if (args.length) {
       const body = args[args.length - 1];
       if (typeof body === "string") args[args.length - 1] = core.rewrite(body);
     }
     return RealFunction.apply(this, args);
-  };
+  }, "Function");
   sf.Function.prototype = RealFunction.prototype;
 
   sf.import = function (spec) {

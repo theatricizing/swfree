@@ -18,17 +18,137 @@ export function boot() {
   const cfg = win.__swfBoot || {};
   const secret = cfg.secret;
   const RUNTIME_SRC = win.__swfRuntimeSrc || "";
+  try { delete win.__swfBoot; } catch { win.__swfBoot = undefined; }
+  try { delete win.__swfRuntimeSrc; } catch { win.__swfRuntimeSrc = undefined; }
+  try { delete win.swfree; } catch { win.swfree = undefined; }
   let currentUrlVal = cfg.start || "about:blank";
   let lastUrlVal = "";
-  const cookieJar = new Map();
+  const cookies = [];
   const historyStack = [];
   let historyIdx = -1;
 
   const core = { realWindow: win, sf: {} };
   const bridge = makeBridge(win, win.parent, secret);
 
+  function defaultCookiePath(pathname) {
+    if (!pathname || pathname[0] !== "/") return "/";
+    const idx = pathname.lastIndexOf("/");
+    return idx <= 0 ? "/" : pathname.slice(0, idx);
+  }
+
+  function domainMatches(reqHost, cookieDomain, hostOnly) {
+    if (hostOnly) return reqHost === cookieDomain;
+    return reqHost === cookieDomain || reqHost.endsWith("." + cookieDomain);
+  }
+
+  function pathMatches(reqPath, cookiePath) {
+    const p = reqPath || "/";
+    if (p === cookiePath) return true;
+    if (cookiePath.endsWith("/")) return p.startsWith(cookiePath);
+    return p.startsWith(cookiePath + "/");
+  }
+
+  function storeCookie(rawStr, sourceUrl, fromHttp) {
+    let u;
+    try { u = new URL(sourceUrl || currentUrlVal); } catch { return; }
+    const reqHost = u.hostname.toLowerCase();
+    if (!reqHost) return;
+    const parts = String(rawStr || "").split(";");
+    const first = parts.shift() || "";
+    const eq = first.indexOf("=");
+    if (eq <= 0) return;
+    const name = first.slice(0, eq).trim();
+    if (!name) return;
+    const value = first.slice(eq + 1).trim();
+
+    let domain = reqHost;
+    let hostOnly = true;
+    let path = defaultCookiePath(u.pathname);
+    let expiresAt = Infinity;
+    let secure = false;
+    let httpOnly = false;
+
+    for (const rawAttr of parts) {
+      const attr = rawAttr.trim();
+      if (!attr) continue;
+      const aeq = attr.indexOf("=");
+      const ak = (aeq < 0 ? attr : attr.slice(0, aeq)).trim().toLowerCase();
+      const av = aeq < 0 ? "" : attr.slice(aeq + 1).trim();
+      if (ak === "domain" && av) {
+        const cleanDom = av.replace(/^\.+/, "").toLowerCase();
+        if (!cleanDom || !domainMatches(reqHost, cleanDom, false)) return;
+        domain = cleanDom;
+        hostOnly = false;
+      } else if (ak === "path" && av && av[0] === "/") {
+        path = av;
+      } else if (ak === "max-age" && av) {
+        const sec = Number(av);
+        if (Number.isFinite(sec)) expiresAt = sec <= 0 ? 0 : Date.now() + sec * 1000;
+      } else if (ak === "expires" && av && expiresAt === Infinity) {
+        const ts = Date.parse(av);
+        if (!Number.isNaN(ts)) expiresAt = ts;
+      } else if (ak === "secure") {
+        secure = true;
+      } else if (ak === "httponly" && fromHttp) {
+        httpOnly = true;
+      }
+    }
+
+    if (secure && u.protocol !== "https:" && u.protocol !== "wss:") return;
+
+    const existingIdx = cookies.findIndex((c) => c.name === name && c.domain === domain && c.path === path);
+    if (existingIdx >= 0 && !fromHttp && cookies[existingIdx].httpOnly) return;
+
+    if (expiresAt <= Date.now()) {
+      if (existingIdx >= 0) cookies.splice(existingIdx, 1);
+      return;
+    }
+
+    const entry = { name, value, domain, hostOnly, path, expiresAt, secure, httpOnly, createdAt: existingIdx >= 0 ? cookies[existingIdx].createdAt : Date.now() };
+    if (existingIdx >= 0) cookies[existingIdx] = entry;
+    else {
+      if (cookies.length >= 400) cookies.shift();
+      cookies.push(entry);
+    }
+  }
+
+  function cookieHeaderFor(targetUrl, forJs) {
+    let u;
+    try { u = new URL(targetUrl || currentUrlVal); } catch { return ""; }
+    const reqHost = u.hostname.toLowerCase();
+    if (!reqHost) return "";
+    const isSecure = u.protocol === "https:" || u.protocol === "wss:";
+    const reqPath = u.pathname || "/";
+    const now = Date.now();
+    const matched = [];
+    for (let i = cookies.length - 1; i >= 0; i--) {
+      const c = cookies[i];
+      if (c.expiresAt <= now) { cookies.splice(i, 1); continue; }
+      if (forJs && c.httpOnly) continue;
+      if (c.secure && !isSecure) continue;
+      if (!domainMatches(reqHost, c.domain, c.hostOnly)) continue;
+      if (!pathMatches(reqPath, c.path)) continue;
+      matched.push(c);
+    }
+    matched.sort((a, b) => (b.path.length - a.path.length) || (a.createdAt - b.createdAt));
+    return matched.map((c) => c.name + "=" + c.value).join("; ");
+  }
+
+  function ingestResponseCookies(headers, respUrl) {
+    for (const [k, v] of headers || []) {
+      if (String(k).toLowerCase() === "set-cookie" && v) storeCookie(v, respUrl, true);
+    }
+  }
+
+  const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
+  function headerVal(headers, name) {
+    const low = name.toLowerCase();
+    for (const [k, v] of headers || []) if (String(k).toLowerCase() === low) return v;
+    return null;
+  }
+
   const SWF_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-  function forgeHeaders(opts) {
+  function forgeHeaders(targetUrl, opts) {
     const h = (opts && opts.headers) ? opts.headers.slice() : [];
     const has = (n) => h.some((p) => String(p[0]).toLowerCase() === n);
     const dest = (opts && opts.dest) || "document";
@@ -49,33 +169,79 @@ export function boot() {
     if (dest === "document" && !has("sec-fetch-mode")) {
       h.push(["sec-fetch-dest", "document"], ["sec-fetch-mode", "navigate"], ["sec-fetch-site", "none"], ["sec-fetch-user", "?1"], ["upgrade-insecure-requests", "1"]);
     }
+    if (!has("cookie")) {
+      const ck = cookieHeaderFor(targetUrl, false);
+      if (ck) h.push(["cookie", ck]);
+    }
     return h;
   }
   const rawRequest = bridge.request.bind(bridge);
-  bridge.request = (url, opts = {}) => rawRequest(url, Object.assign({}, opts, { headers: forgeHeaders(opts) }));
+  bridge.request = async (url, opts = {}) => {
+    let curUrl = String(url);
+    let curMethod = String(opts.method || "GET").toUpperCase();
+    let curBody = opts.body != null ? opts.body : null;
+    let baseHeaders = (opts.headers || []).slice();
+    const manual = opts.redirect === "manual";
+    const maxHops = 10;
+
+    for (let hop = 0; hop <= maxHops; hop++) {
+      const sendBody = (curBody instanceof ArrayBuffer && hop < maxHops) ? curBody.slice(0) : curBody;
+      const res = await rawRequest(curUrl, Object.assign({}, opts, {
+        method: curMethod,
+        body: sendBody,
+        headers: forgeHeaders(curUrl, Object.assign({}, opts, { headers: baseHeaders })),
+      }));
+      ingestResponseCookies(res.headers, curUrl);
+
+      if (!manual && REDIRECT_CODES.has(res.status) && hop < maxHops) {
+        const loc = headerVal(res.headers, "location");
+        if (loc) {
+          let nextUrl;
+          try { nextUrl = new URL(loc, curUrl).href; } catch { nextUrl = ""; }
+          if (nextUrl && /^https?:/i.test(nextUrl)) {
+            let prevOrigin = "", nextOrigin = "";
+            try { prevOrigin = new URL(curUrl).origin; nextOrigin = new URL(nextUrl).origin; } catch {}
+            const switchToGet = res.status === 303 || ((res.status === 301 || res.status === 302) && curMethod === "POST");
+            if (switchToGet) {
+              curMethod = "GET";
+              curBody = null;
+              baseHeaders = baseHeaders.filter(([k]) => !/^(content-type|content-length|transfer-encoding)$/i.test(String(k)));
+            }
+            if (prevOrigin !== nextOrigin) {
+              baseHeaders = baseHeaders.filter(([k]) => !/^(authorization|cookie|host|origin)$/i.test(String(k)));
+            } else {
+              baseHeaders = baseHeaders.filter(([k]) => !/^(cookie|host)$/i.test(String(k)));
+            }
+            curUrl = nextUrl;
+            continue;
+          }
+        }
+      }
+
+      res.url = curUrl;
+      res.redirected = hop > 0;
+      return res;
+    }
+
+    throw new Error("swfree: too many redirects");
+  };
   core.bridge = bridge;
 
   core.currentUrl = () => currentUrlVal;
   core.referrer = () => lastUrlVal;
-  core.resolve = (ref) => { try { return new URL(ref, currentUrlVal).href; } catch { return String(ref); } };
+  core.resolve = (ref, asWs) => {
+    try {
+      const u = new URL(ref, currentUrlVal);
+      if (asWs) {
+        if (u.protocol === "http:") u.protocol = "ws:";
+        else if (u.protocol === "https:") u.protocol = "wss:";
+      }
+      return u.href;
+    } catch { return String(ref); }
+  };
 
-  core.getCookie = () => {
-    let host = "";
-    try { host = new URL(currentUrlVal).host; } catch {}
-    const jar = cookieJar.get(host);
-    return jar ? [...jar.entries()].map(([k, v]) => k + "=" + v).join("; ") : "";
-  };
-  core.setCookie = (str) => {
-    let host = "";
-    try { host = new URL(currentUrlVal).host; } catch {}
-    const first = String(str).split(";")[0];
-    const eq = first.indexOf("=");
-    if (eq < 0) return;
-    const k = first.slice(0, eq).trim();
-    const v = first.slice(eq + 1).trim();
-    if (!cookieJar.has(host)) cookieJar.set(host, new Map());
-    cookieJar.get(host).set(k, v);
-  };
+  core.getCookie = () => cookieHeaderFor(currentUrlVal, true);
+  core.setCookie = (str) => storeCookie(str, currentUrlVal, false);
 
   core.rewrite = (code) => { try { return rewriteJs(code); } catch { return code; } };
   core.rewriteCss = (css) => rewriteCss(css, core);
@@ -248,11 +414,13 @@ export function boot() {
     let res;
     try { res = await bridge.request(abs, { method: opts.method || "GET", headers, body }); }
     catch (e) { if (!opts.back) setUrl(abs, opts.replace); errorPage(abs, { message: String(e && e.message || e) }); notify(); return; }
-    if (!opts.back) setUrl(abs, opts.replace);
+    const finalUrl = (res && res.url) || abs;
+    if (!opts.back) setUrl(finalUrl, opts.replace);
+    else { currentUrlVal = finalUrl; if (historyIdx >= 0) historyStack[historyIdx] = finalUrl; }
     const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
     const type = ctype(res.headers);
     if (res.status >= 400 && bytes.length < 512 && !(type && /text\/html|application\/xhtml/i.test(type) && bytes.length > 0)) {
-      errorPage(abs, { status: res.status, statusText: res.statusText });
+      errorPage(finalUrl, { status: res.status, statusText: res.statusText });
       notify();
       return;
     }
@@ -341,7 +509,7 @@ export function boot() {
   installShims(core);
 
   try {
-    win.Object.defineProperty(win, "$sf", { value: core.sf, enumerable: false, configurable: false, writable: false });
+    win.Object.defineProperty(win, "$sf", { value: core.sf, enumerable: false, configurable: true, writable: false });
     win.Object.defineProperty(win, "fetch", { value: core.sf.fetch, configurable: true, writable: true });
     win.XMLHttpRequest = core.sf.XMLHttpRequest;
     win.WebSocket = core.sf.WebSocket;
@@ -411,7 +579,7 @@ export function boot() {
     }
     if (e.source === win.parent) return;
     if (d.kind === "request") {
-      bridge.request(d.url, { method: d.method, headers: d.headers, body: d.body }).then(
+      bridge.request(d.url, { method: d.method, headers: d.headers, body: d.body, redirect: "manual" }).then(
         (res) => e.source.postMessage({ __swf: secret, kind: "response", id: d.id, status: res.status, statusText: res.statusText, headers: res.headers, body: res.body }, "*", res.body instanceof ArrayBuffer ? [res.body] : []),
         (err) => e.source.postMessage({ __swf: secret, kind: "error", id: d.id, message: String(err) }, "*")
       );

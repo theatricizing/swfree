@@ -1,10 +1,17 @@
 export function installNativeHide(core) {
   const win = core.realWindow;
   const faked = new WeakMap();
-  const HIDDEN = new Set(["$sf", "__swf", "__swfBoot"]);
+  const HIDDEN = new Set(["$sf", "__swf", "__swfBoot", "__swfRuntimeSrc", "swfree"]);
+
+  function isWinLike(o) {
+    const sf = core.sf;
+    return o === win || o === win.globalThis || (sf && (o === sf.window || o === sf.top || o === sf.parent));
+  }
 
   function label(fn, name) {
-    try { faked.set(fn, name || (fn.name || "")); } catch {}
+    const n = name != null ? name : ((fn && fn.name) || "");
+    try { faked.set(fn, n); } catch {}
+    try { if (n && fn.name !== n) win.Object.defineProperty(fn, "name", { value: n, configurable: true }); } catch {}
     return fn;
   }
 
@@ -25,7 +32,7 @@ export function installNativeHide(core) {
   try {
     win.Object.getOwnPropertyNames = label(function getOwnPropertyNames(o) {
       const names = realGOPN(o);
-      if (o === win || o === core.sf || o === win.globalThis) return names.filter((n) => !HIDDEN.has(n));
+      if (isWinLike(o) || o === core.sf) return names.filter((n) => !HIDDEN.has(n));
       return names;
     }, "getOwnPropertyNames");
   } catch {}
@@ -34,7 +41,7 @@ export function installNativeHide(core) {
   try {
     win.Object.keys = label(function keys(o) {
       const k = realKeys(o);
-      if (o === win || o === win.globalThis) return k.filter((n) => !HIDDEN.has(n));
+      if (isWinLike(o)) return k.filter((n) => !HIDDEN.has(n));
       return k;
     }, "keys");
   } catch {}
@@ -44,11 +51,11 @@ export function installNativeHide(core) {
     try {
       win.Reflect.ownKeys = label(function ownKeys(o) {
         const k = realOwnKeys(o);
-        if (o === win || o === win.globalThis) return k.filter((n) => !(typeof n === "string" && HIDDEN.has(n)));
+        if (isWinLike(o)) return k.filter((n) => !(typeof n === "string" && HIDDEN.has(n)));
         return k;
       }, "ownKeys");
     } catch {}
   }
 
-  return { label, hide: (name) => HIDDEN.add(name) };
+  return { label, hide: (name) => HIDDEN.add(name), isHidden: (name) => HIDDEN.has(name) };
 }

@@ -1,12 +1,42 @@
 import { isProxyTransport } from "./transports.js";
 
+export function normalizeHeaders(raw) {
+  const out = [];
+  if (!raw) return out;
+  if (Array.isArray(raw)) {
+    for (const pair of raw) {
+      if (!Array.isArray(pair) || pair.length < 2) continue;
+      const k = String(pair[0]);
+      const v = pair[1];
+      if (Array.isArray(v)) { for (const item of v) out.push([k, String(item)]); }
+      else if (v !== undefined && v !== null) out.push([k, String(v)]);
+    }
+    return out;
+  }
+  if (typeof raw.forEach === "function") {
+    raw.forEach((v, k) => out.push([String(k), String(v)]));
+    return out;
+  }
+  if (typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      if (Array.isArray(v)) { for (const item of v) out.push([String(k), String(item)]); }
+      else if (v !== undefined && v !== null) out.push([String(k), String(v)]);
+    }
+  }
+  return out;
+}
+
 export async function transportRequest(transport, { url, method = "GET", headers = [], body = null, signal } = {}) {
   if (!isProxyTransport(transport)) throw new Error("swfree: invalid transport");
   if (!transport.ready && typeof transport.init === "function") await transport.init();
+  const upper = String(method || "GET").toUpperCase();
+  let sendBody = (upper === "GET" || upper === "HEAD") ? null : body;
+  if (sendBody instanceof ArrayBuffer) sendBody = new Uint8Array(sendBody);
   const remote = new URL(url);
-  const res = await transport.request(remote, method, body, headers, signal);
+  const res = await transport.request(remote, upper, sendBody, headers, signal);
   const buf = await bodyToArrayBuffer(res.body);
-  return { status: res.status, statusText: res.statusText, headers: res.headers || [], body: buf };
+  const normHeaders = normalizeHeaders(res.rawHeaders && res.rawHeaders.length ? res.rawHeaders : res.headers);
+  return { status: res.status, statusText: res.statusText || "", headers: normHeaders, body: buf };
 }
 
 export async function bodyToArrayBuffer(body) {

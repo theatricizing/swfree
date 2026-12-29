@@ -3,6 +3,7 @@ const DROP_RESPONSE_HEADERS = new Set([
   "content-security-policy", "content-security-policy-report-only",
   "x-frame-options", "cross-origin-opener-policy", "cross-origin-embedder-policy",
   "cross-origin-resource-policy", "permissions-policy", "strict-transport-security",
+  "set-cookie", "set-cookie2",
 ]);
 
 function cleanResponseHeaders(raw) {
@@ -22,13 +23,15 @@ export function makeFetch(core) {
     const headers = core.headerList(init.headers || (input && input.headers));
     let body = null;
     if (init.body != null) body = await core.bodyToBuffer(init.body);
-    const res = await core.bridge.request(url, { method, headers, body });
+    const res = await core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect });
+    const finalUrl = res.url || url;
     const resp = new RealResponse(res.status === 204 || res.status === 304 ? null : res.body, {
       status: res.status,
       statusText: res.statusText,
       headers: cleanResponseHeaders(res.headers),
     });
-    try { Object.defineProperty(resp, "url", { value: url }); } catch {}
+    try { Object.defineProperty(resp, "url", { value: finalUrl }); } catch {}
+    try { Object.defineProperty(resp, "redirected", { value: Boolean(res.redirected) }); } catch {}
     return resp;
   };
 }
@@ -37,7 +40,12 @@ export function makeXHR(core) {
   const Base = core.realWindow.EventTarget;
   const UNSENT = 0, OPENED = 1, HEADERS_RECEIVED = 2, LOADING = 3, DONE = 4;
 
-  return class XMLHttpRequest extends Base {
+  class XMLHttpRequest extends Base {
+    static UNSENT = UNSENT;
+    static OPENED = OPENED;
+    static HEADERS_RECEIVED = HEADERS_RECEIVED;
+    static LOADING = LOADING;
+    static DONE = DONE;
     constructor() {
       super();
       this.readyState = UNSENT;
@@ -74,10 +82,10 @@ export function makeXHR(core) {
       let buf = null;
       if (body != null) buf = await core.bodyToBuffer(body);
       try {
-        const res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf });
+        const res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf, dest: "fetch" });
         this.status = res.status;
         this.statusText = res.statusText;
-        this.responseURL = this._url;
+        this.responseURL = res.url || this._url;
         this._respHeaders = (res.headers || []).filter(([k]) => !DROP_RESPONSE_HEADERS.has(String(k).toLowerCase()));
         this._set(HEADERS_RECEIVED);
         this._set(LOADING);
@@ -96,7 +104,9 @@ export function makeXHR(core) {
         this._emit("loadend");
       }
     }
-  };
+  }
+  Object.assign(XMLHttpRequest.prototype, { UNSENT, OPENED, HEADERS_RECEIVED, LOADING, DONE });
+  return XMLHttpRequest;
 }
 
 export function makeWebSocket(core) {
