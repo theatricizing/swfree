@@ -1,0 +1,171 @@
+const DROP_RESPONSE_HEADERS = new Set([
+  "content-encoding", "content-length", "transfer-encoding", "connection",
+  "content-security-policy", "content-security-policy-report-only",
+  "x-frame-options", "cross-origin-opener-policy", "cross-origin-embedder-policy",
+  "cross-origin-resource-policy", "permissions-policy", "strict-transport-security",
+]);
+
+function cleanResponseHeaders(raw) {
+  const h = new Headers();
+  for (const [k, v] of raw || []) {
+    if (DROP_RESPONSE_HEADERS.has(String(k).toLowerCase())) continue;
+    try { h.append(k, v); } catch {}
+  }
+  return h;
+}
+
+export function makeFetch(core) {
+  const RealResponse = core.realWindow.Response;
+  return async function fetch(input, init = {}) {
+    const url = core.resolve(typeof input === "string" ? input : (input && input.url) || String(input));
+    const method = (init.method || (input && input.method) || "GET").toUpperCase();
+    const headers = core.headerList(init.headers || (input && input.headers));
+    let body = null;
+    if (init.body != null) body = await core.bodyToBuffer(init.body);
+    const res = await core.bridge.request(url, { method, headers, body });
+    const resp = new RealResponse(res.status === 204 || res.status === 304 ? null : res.body, {
+      status: res.status,
+      statusText: res.statusText,
+      headers: cleanResponseHeaders(res.headers),
+    });
+    try { Object.defineProperty(resp, "url", { value: url }); } catch {}
+    return resp;
+  };
+}
+
+export function makeXHR(core) {
+  const Base = core.realWindow.EventTarget;
+  const UNSENT = 0, OPENED = 1, HEADERS_RECEIVED = 2, LOADING = 3, DONE = 4;
+
+  return class XMLHttpRequest extends Base {
+    constructor() {
+      super();
+      this.readyState = UNSENT;
+      this.status = 0;
+      this.statusText = "";
+      this.response = "";
+      this.responseText = "";
+      this.responseType = "";
+      this.responseURL = "";
+      this.timeout = 0;
+      this.withCredentials = false;
+      this._method = "GET";
+      this._url = "";
+      this._headers = [];
+      this._respHeaders = [];
+      this.onreadystatechange = null;
+      this.onload = null;
+      this.onerror = null;
+      this.onloadend = null;
+    }
+    _emit(type) {
+      if (type === "readystatechange" && typeof this.onreadystatechange === "function") this.onreadystatechange(new core.realWindow.Event(type));
+      const h = this["on" + type];
+      if (typeof h === "function") h.call(this, new core.realWindow.Event(type));
+      this.dispatchEvent(new core.realWindow.Event(type));
+    }
+    _set(state) { this.readyState = state; this._emit("readystatechange"); }
+    open(method, url) { this._method = String(method || "GET").toUpperCase(); this._url = core.resolve(String(url)); this._set(OPENED); }
+    setRequestHeader(k, v) { this._headers.push([String(k), String(v)]); }
+    getAllResponseHeaders() { return this._respHeaders.map(([k, v]) => k + ": " + v).join("\r\n") + "\r\n"; }
+    getResponseHeader(name) { const n = String(name).toLowerCase(); const f = this._respHeaders.find(([k]) => k.toLowerCase() === n); return f ? f[1] : null; }
+    abort() {}
+    async send(body) {
+      let buf = null;
+      if (body != null) buf = await core.bodyToBuffer(body);
+      try {
+        const res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf });
+        this.status = res.status;
+        this.statusText = res.statusText;
+        this.responseURL = this._url;
+        this._respHeaders = (res.headers || []).filter(([k]) => !DROP_RESPONSE_HEADERS.has(String(k).toLowerCase()));
+        this._set(HEADERS_RECEIVED);
+        this._set(LOADING);
+        const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
+        if (this.responseType === "arraybuffer") this.response = bytes.buffer;
+        else if (this.responseType === "blob") this.response = new core.realWindow.Blob([bytes]);
+        else if (this.responseType === "json") { const t = new TextDecoder().decode(bytes); try { this.response = JSON.parse(t); } catch { this.response = null; } }
+        else { const t = new TextDecoder().decode(bytes); this.responseText = t; this.response = t; }
+        this._set(DONE);
+        this._emit("load");
+        this._emit("loadend");
+      } catch (err) {
+        this.status = 0;
+        this._set(DONE);
+        this._emit("error");
+        this._emit("loadend");
+      }
+    }
+  };
+}
+
+export function makeWebSocket(core) {
+  const Base = core.realWindow.EventTarget;
+  return class WebSocket extends Base {
+    constructor(url, protocols) {
+      super();
+      this.url = core.resolve(String(url), true);
+      this.readyState = 0;
+      this.bufferedAmount = 0;
+      this.protocol = "";
+      this.extensions = "";
+      this.binaryType = "blob";
+      this.onopen = this.onmessage = this.onclose = this.onerror = null;
+      this._conn = core.bridge.wsOpen(this.url, protocols ? [].concat(protocols) : [], (ev) => this._on(ev));
+    }
+    _fire(type, props) {
+      const e = new core.realWindow.Event(type);
+      if (props) Object.assign(e, props);
+      const h = this["on" + type];
+      if (typeof h === "function") h.call(this, e);
+      this.dispatchEvent(e);
+    }
+    _on(ev) {
+      if (ev.event === "open") { this.readyState = 1; this.protocol = ev.protocol || ""; this.extensions = ev.extensions || ""; this._fire("open"); }
+      else if (ev.event === "message") {
+        let data = ev.data;
+        if (data instanceof ArrayBuffer && this.binaryType === "blob") data = new core.realWindow.Blob([data]);
+        this._fire("message", { data });
+      }
+      else if (ev.event === "close") { this.readyState = 3; this._fire("close", { code: ev.code, reason: ev.reason, wasClean: true }); }
+      else if (ev.event === "error") { this._fire("error"); }
+    }
+    send(data) {
+      if (typeof data === "string" || data instanceof ArrayBuffer) this._conn.send(data);
+      else if (ArrayBuffer.isView(data)) this._conn.send(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      else this._conn.send(String(data));
+    }
+    close(code, reason) { this.readyState = 2; this._conn.close(code, reason); }
+  };
+}
+
+export function makeEventSource(core) {
+  const Base = core.realWindow.EventTarget;
+  return class EventSource extends Base {
+    constructor(url) {
+      super();
+      this.url = core.resolve(String(url));
+      this.readyState = 0;
+      this.onopen = this.onmessage = this.onerror = null;
+      this._start();
+    }
+    async _start() {
+      try {
+        const res = await core.bridge.request(this.url, { method: "GET", headers: [["accept", "text/event-stream"]] });
+        this.readyState = 1;
+        const text = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
+        if (typeof this.onopen === "function") this.onopen(new core.realWindow.Event("open"));
+        for (const block of text.split(/\n\n/)) {
+          const line = block.split(/\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("\n");
+          if (!line) continue;
+          const e = new core.realWindow.MessageEvent("message", { data: line });
+          if (typeof this.onmessage === "function") this.onmessage(e);
+          this.dispatchEvent(e);
+        }
+      } catch {
+        if (typeof this.onerror === "function") this.onerror(new core.realWindow.Event("error"));
+      }
+    }
+    close() { this.readyState = 2; }
+  };
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>swfree demo</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 8px; padding: 8px; background: #16181d; color: #e8eaed; align-items: center; }
+  header .brand { font-weight: 700; letter-spacing: .5px; color: #7cc4ff; padding: 0 6px; }
+  header button { background: #2a2d35; color: #e8eaed; border: 0; border-radius: 6px; padding: 7px 11px; cursor: pointer; font-size: 15px; line-height: 1; }
+  header button:hover { background: #363a44; }
+  header input { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid #3a3f4b; background: #0f1115; color: #e8eaed; font-size: 14px; }
+  #status { padding: 2px 8px; font-size: 12px; color: #9aa0aa; min-width: 60px; }
+  #view { flex: 1; border: 0; width: 100%; background: #fff; }
+  .note { padding: 4px 10px; font-size: 12px; background: #1d1f26; color: #c9ad6a; }
+</style>
+</head>
+<body>
+<header>
+  <span class="brand">swfree</span>
+  <button id="back" title="Back">&#8592;</button>
+  <button id="fwd" title="Forward">&#8594;</button>
+  <button id="reload" title="Reload">&#8635;</button>
+  <input id="bar" placeholder="enter a url and press Enter" spellcheck="false" value="https://example.com">
+  <button id="go">Go</button>
+  <span id="status"></span>
+</header>
+<div class="note">Dev transport relays through this server's <code>/__fetch</code>. Swap in a proxy-transports transport (epoxy / libcurl over Wisp) for production. No service worker is used.</div>
+<iframe id="view"></iframe>
+
+<script src="/dist/swfree.js"></script>
+<script>
+  function serverTransport() {
+    return {
+      ready: true,
+      async init() {},
+      async request(remote, method, body, headers) {
+        const r = await fetch("/__fetch?url=" + encodeURIComponent(remote.href), {
+          method: "POST",
+          headers: { "x-swf-method": method, "x-swf-headers": JSON.stringify(headers || []) },
+          body: (method === "GET" || method === "HEAD") ? undefined : (body || undefined),
+        });
+        const buf = await r.arrayBuffer();
+        let hdrs = [];
+        try { hdrs = JSON.parse(r.headers.get("x-swf-headers") || "[]"); } catch {}
+        return { body: buf, headers: hdrs, status: Number(r.headers.get("x-swf-status") || r.status), statusText: r.headers.get("x-swf-status-text") || "" };
+      },
+      connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
+        onerror("websocket relay not enabled in demo transport");
+        return [function () {}, function () {}];
+      },
+    };
+  }
+
+  var bar = document.getElementById("bar");
+  var status = document.getElementById("status");
+  var frame = SWFree.createFrame(document.getElementById("view"), { transport: serverTransport() });
+
+  frame.on("navigate", function (url) { bar.value = url; status.textContent = ""; });
+
+  function navigate() { status.textContent = "…"; frame.go(bar.value.trim()); }
+  document.getElementById("go").onclick = navigate;
+  bar.addEventListener("keydown", function (e) { if (e.key === "Enter") navigate(); });
+  document.getElementById("back").onclick = function () { frame.back(); };
+  document.getElementById("fwd").onclick = function () { frame.forward(); };
+  document.getElementById("reload").onclick = function () { frame.reload(); };
+</script>
+</body>
+</html>

@@ -9,6 +9,7 @@ const IDENT_MAP = {
   globalThis: NS + ".window",
   parent: NS + ".parent",
   top: NS + ".top",
+  history: NS + ".history",
   frames: NS + ".window",
   opener: NS + ".window.opener",
   postMessage: NS + ".postMessage",
