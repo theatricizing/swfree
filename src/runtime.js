@@ -157,6 +157,25 @@ export function boot() {
     win.dispatchEvent(new win.Event("load"));
   }
 
+  function execScript(s, rewritten) {
+    const el = win.document.createElement("script");
+    if (s.module) {
+      el.type = "module";
+      const url = win.URL.createObjectURL(new win.Blob([rewritten], { type: "text/javascript" }));
+      return new Promise((resolve) => {
+        el.addEventListener("load", resolve, { once: true });
+        el.addEventListener("error", resolve, { once: true });
+        el.src = url;
+        (win.document.head || win.document.documentElement).appendChild(el);
+      });
+    }
+    el.textContent = rewritten;
+    if (s.external && s.src) { try { win.Object.defineProperty(el, "src", { get() { return s.src; }, configurable: true }); } catch {} }
+    (win.document.head || win.document.documentElement).appendChild(el);
+    try { el.parentNode && el.parentNode.removeChild(el); } catch {}
+    return Promise.resolve();
+  }
+
   async function runScript(s) {
     try {
       let src = s.text;
@@ -165,12 +184,7 @@ export function boot() {
         src = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
       }
       const rewritten = core.rewrite(src);
-      if (s.module) {
-        const url = win.URL.createObjectURL(new win.Blob([rewritten], { type: "text/javascript" }));
-        await (win.import ? win.import(url) : import(url));
-      } else {
-        win.eval(rewritten);
-      }
+      await execScript(s, rewritten);
     } catch (e) {}
   }
 

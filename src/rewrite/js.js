@@ -237,5 +237,6 @@ export function rewriteJs(code, opts = {}) {
     out = out.slice(0, start) + text + out.slice(end);
     lastStart = start;
   }
+  if (!tryParse(out)) return code;
   return out;
 }

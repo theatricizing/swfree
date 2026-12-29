@@ -52,6 +52,19 @@ export function installShims(core) {
     get history() { return sf.history; },
   };
 
+  function memberGetter(target) {
+    const cache = new WeakMap();
+    return (r) => {
+      if (typeof r === "function" && r.prototype === undefined) {
+        let b = cache.get(r);
+        if (!b) { b = r.bind(target); cache.set(r, b); }
+        return b;
+      }
+      return r;
+    };
+  }
+  const winMember = memberGetter(win);
+
   const windowProxy = new Proxy(win, {
     get(t, p) {
       if (p === "location") return location;
@@ -59,8 +72,7 @@ export function installShims(core) {
         const v = WIN_TRAPS[p];
         if (v !== null) return v;
       }
-      const r = t[p];
-      return typeof r === "function" ? r.bind(t) : r;
+      return winMember(t[p]);
     },
     set(t, p, v) {
       if (p === "location") { core.navigate(String(v)); return true; }
@@ -83,11 +95,11 @@ export function installShims(core) {
     get baseURI() { return core.currentUrl(); },
   };
 
+  const docMember = memberGetter(win.document);
   const documentProxy = new Proxy(win.document, {
     get(t, p) {
       if (p in docTraps) return docTraps[p];
-      const r = t[p];
-      return typeof r === "function" ? r.bind(t) : r;
+      return docMember(t[p]);
     },
     set(t, p, v) {
       if (p in docTraps) { docTraps[p] = v; return true; }
