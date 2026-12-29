@@ -27,6 +27,7 @@ export function rewriteHtmlDoc(html, core) {
       if (he === "content-security-policy" || he === "content-security-policy-report-only" || he === "x-frame-options") { el.remove(); continue; }
     }
     if (tag === "base") { el.remove(); continue; }
+    if (tag === "noscript") { el.remove(); continue; }
 
     for (const attr in URL_ATTRS) {
       if (!URL_ATTRS[attr].includes(tag)) continue;

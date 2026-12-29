@@ -166,8 +166,9 @@ export function installDom(core) {
   }
 
   function hookFrameEl(iframe) {
-    const abs = iframe.getAttribute && iframe.getAttribute("data-swf-src");
     try {
+      if (iframe.__swfRealUrl || (iframe.getAttribute && iframe.getAttribute("src")) || (iframe.getAttribute && iframe.getAttribute("srcdoc"))) return;
+      const abs = iframe.getAttribute && iframe.getAttribute("data-swf-src");
       if (abs) iframe.setAttribute("src", core.bootUrlFor(abs));
       else core.injectChild(iframe);
     } catch {}
@@ -180,12 +181,13 @@ export function installDom(core) {
     win.Object.defineProperty(proto, prop, {
       configurable: true,
       enumerable: d.enumerable,
-      get() { return d.get.call(this); },
+      get() { return this.__swfRealUrl != null ? this.__swfRealUrl : d.get.call(this); },
       set(value) {
         const v = String(value);
-        if (/^(data:|blob:|about:|javascript:|#)/i.test(v)) return d.set.call(this, value);
+        if (/^(data:|blob:|about:|javascript:|#)/i.test(v)) { this.__swfRealUrl = null; return d.set.call(this, value); }
         const abs = core.resolve(v);
-        if (this.tagName && this.tagName.toLowerCase() === "iframe") { d.set.call(this, core.bootUrlFor(abs)); return; }
+        this.__swfRealUrl = abs;
+        if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs)); return; }
         blobFor(abs, css, js).then((b) => d.set.call(this, b)).catch(() => {});
       },
     });
@@ -198,9 +200,17 @@ export function installDom(core) {
   defineUrlProp(win.HTMLLinkElement && win.HTMLLinkElement.prototype, "href", { css: true });
   defineUrlProp(win.HTMLIFrameElement && win.HTMLIFrameElement.prototype, "src", {});
 
+  function killAttr(proto, name) {
+    if (!proto) return;
+    try { win.Object.defineProperty(proto, name, { configurable: true, enumerable: true, get() { return ""; }, set() {} }); } catch {}
+  }
+  killAttr(win.HTMLScriptElement && win.HTMLScriptElement.prototype, "integrity");
+  killAttr(win.HTMLLinkElement && win.HTMLLinkElement.prototype, "integrity");
+
   const realSetAttribute = win.Element.prototype.setAttribute;
   win.Element.prototype.setAttribute = core.native.label(function setAttribute(name, value) {
     const n = String(name).toLowerCase();
+    if (n === "integrity") return;
     if ((n === "src" || n === "href") && value && !/^(data:|blob:|about:|javascript:|#|mailto:|tel:)/i.test(String(value))) {
       const tag = this.tagName && this.tagName.toLowerCase();
       if ((tag === "a" || tag === "area") && n === "href") {

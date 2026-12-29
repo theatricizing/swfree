@@ -214,6 +214,24 @@ export function boot() {
     if (core.sf.SharedWorker) win.SharedWorker = core.sf.SharedWorker;
   } catch {}
 
+  try {
+    win.Object.defineProperty(win.document, "cookie", {
+      configurable: true,
+      get() { return core.getCookie(); },
+      set(v) { core.setCookie(String(v)); },
+    });
+  } catch {}
+  try {
+    win.Object.defineProperty(win.document, "domain", {
+      configurable: true,
+      get() { try { return new win.URL(core.currentUrl()).hostname; } catch { return ""; } },
+      set() {},
+    });
+  } catch {}
+  try {
+    win.Object.defineProperty(win.document, "referrer", { configurable: true, get() { return core.referrer(); } });
+  } catch {}
+
   const dom = installDom(core);
   core.dom = dom;
   core.processTree = dom.processTree;
