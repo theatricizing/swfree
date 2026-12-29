@@ -4,6 +4,7 @@ export const DEFAULTS = {
   runScripts: true,
   blobifyMedia: true,
   interceptNavigation: true,
+  emulateServiceWorker: false,
   loading: "swfree loading…",
 };
 

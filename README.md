@@ -71,6 +71,7 @@ interface ProxyTransport {
 ```js
 const frame = createFrame(target, { transport });
 // target: an <iframe> to adopt, or a container to append a new one to.
+// opts: { transport, emulateServiceWorker }  // see "Service worker emulation"
 
 frame.go(url);        // navigate
 frame.back();
@@ -89,6 +90,18 @@ frame.destroy();
 - Links are neutralized to `javascript:void(0)` with the real target stashed on `data-swf-href`, so a missed click (or middle-click / open-in-new-tab) can't reach the real origin; navigation is driven from the stash.
 - A FOUC guard that keeps the page hidden until stylesheets apply.
 - Native-hiding of the `$sf` internals (`toString`, enumeration) so bot/anti-proxy checks see less.
+
+## Service worker emulation (experimental, opt-in)
+
+swfree deliberately registers no `ServiceWorker`. By default `navigator.serviceWorker.register()` resolves to an inert stub, which is enough for most sites but breaks ones that *hard-gate* on a working SW (offline-first PWAs, some auth/precache flows).
+
+Pass `emulateServiceWorker: true` to `createFrame` (the demo exposes it as `?swemu=1`) to turn on a fake SW: the registered script (with its `importScripts` deps inlined through the transport) is run in a real `Worker` (its own realm), and given a `ServiceWorkerGlobalScope`-ish environment — `install`/`activate`/`fetch`/`message` events, `caches`/`CacheStorage` (with `ignoreSearch`), `clients` (with working `postMessage` back to the page), `registration` + `navigationPreload` state, `skipWaiting`. Page `fetch()` **and** `XMLHttpRequest` for `GET`/`HEAD` are dispatched to the worker's `fetch` handlers first; if one calls `respondWith`, that response is used, otherwise the request falls through to the normal transport.
+
+```js
+const frame = createFrame(target, { transport, emulateServiceWorker: true });
+```
+
+> **⚠️ May be unstable.** Response bodies cross the worker boundary buffered (not streamed), so media/range responses from the SW won't seek; top-level navigation doesn't fire a SW `fetch` event; `importScripts` is inlined only for static string literals (dynamic/runtime calls are best-effort sync-XHR); `caches` live in-memory for the session (the frame's opaque origin rules out persistent IndexedDB-backed storage); and heavy `install` precaches are slow over the tunnel. It makes many SW-dependent sites work; it is not a spec-complete service worker. Off by default.
 
 ## Known limitations (alpha)
 

@@ -17,6 +17,7 @@ function bootstrapHtml(boot) {
 export class Frame {
   constructor(target, opts = {}) {
     this.transport = resolveTransport(opts.transport);
+    this.emulateServiceWorker = !!opts.emulateServiceWorker;
     this.secret = "swf_" + Math.random().toString(36).slice(2) + "_" + ++SEQ;
     this.listeners = Object.create(null);
     this.booted = false;
@@ -44,7 +45,7 @@ export class Frame {
 
   go(url) {
     const abs = /^[a-z]+:\/\//i.test(url) ? url : "https://" + url;
-    if (!this.booted) { this.booted = true; this.iframe.src = URL.createObjectURL(new Blob([bootstrapHtml({ secret: this.secret, start: abs, isTop: true })], { type: "text/html" })); }
+    if (!this.booted) { this.booted = true; this.iframe.src = URL.createObjectURL(new Blob([bootstrapHtml({ secret: this.secret, start: abs, isTop: true, emulateServiceWorker: this.emulateServiceWorker })], { type: "text/html" })); }
     else this._cmd("navigate", { url: abs });
     return this;
   }

@@ -83,7 +83,8 @@
     status.textContent = "starting…";
     try { transport = await epoxyTransport(); kind = "epoxy"; }
     catch (e) { console.warn("[swfree] epoxy unavailable, using /__fetch relay:", e && e.message || e); transport = serverTransport(); kind = "relay"; }
-    frame = SWFree.createFrame(document.getElementById("view"), { transport: transport });
+    var swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "");
+    frame = SWFree.createFrame(document.getElementById("view"), { transport: transport, emulateServiceWorker: swemu });
     frame.on("navigate", function (url) { bar.value = url; status.textContent = kind; });
     status.textContent = kind;
   })();

@@ -23,7 +23,11 @@ export function makeFetch(core) {
     const headers = core.headerList(init.headers || (input && input.headers));
     let body = null;
     if (init.body != null) body = await core.bodyToBuffer(init.body);
-    const res = await core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect });
+    let res = null;
+    if (core.swemu && core.swemu.active) {
+      try { res = await core.swemu.handleFetch(url, { method }); } catch { res = null; }
+    }
+    if (!res) res = await core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect });
     const finalUrl = res.url || url;
     const resp = new RealResponse(res.status === 204 || res.status === 304 ? null : res.body, {
       status: res.status,
@@ -82,7 +86,11 @@ export function makeXHR(core) {
       let buf = null;
       if (body != null) buf = await core.bodyToBuffer(body);
       try {
-        const res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf, dest: "fetch" });
+        let res = null;
+        if (core.swemu && core.swemu.active) {
+          try { res = await core.swemu.handleFetch(this._url, { method: this._method }); } catch { res = null; }
+        }
+        if (!res) res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf, dest: "fetch" });
         this.status = res.status;
         this.statusText = res.statusText;
         this.responseURL = res.url || this._url;

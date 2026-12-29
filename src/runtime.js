@@ -3,6 +3,7 @@ import { makeBridge } from "./client/bridge.js";
 import { makeFetch, makeXHR, makeWebSocket, makeEventSource } from "./client/net.js";
 import { installDom } from "./client/dom.js";
 import { makeWorker, makeImportScripts } from "./client/worker.js";
+import { installSwEmu } from "./client/swemu.js";
 import { installNativeHide } from "./client/nativehide.js";
 import { rewriteJs, findModuleSources } from "./rewrite/js.js";
 import { rewriteCss } from "./rewrite/css.js";
@@ -515,7 +516,7 @@ export function boot() {
     return JSON.stringify(v).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
   function bootstrapHtml(start, nested) {
-    const b = { secret, start, isTop: false, nested: !!nested };
+    const b = { secret, start, isTop: false, nested: !!nested, emulateServiceWorker: !!cfg.emulateServiceWorker };
     return "<!doctype html><html><head><meta charset=utf-8><script>window.__swfBoot=" + esc(b) +
       ";window.__swfRuntimeSrc=" + esc(RUNTIME_SRC) + ";(0,eval)(window.__swfRuntimeSrc);swfree.boot();</scr" + "ipt></head><body></body></html>";
   }
@@ -571,10 +572,20 @@ export function boot() {
 
   try {
     if (win.ServiceWorkerContainer) {
-      const stubReg = () => Promise.resolve({ installing: null, waiting: null, active: null, scope: core.currentUrl(), update() { return Promise.resolve(); }, unregister() { return Promise.resolve(true); }, addEventListener() {}, removeEventListener() {} });
-      win.ServiceWorkerContainer.prototype.register = native.label(function register() { return stubReg(); }, "register");
-      win.ServiceWorkerContainer.prototype.getRegistration = native.label(function getRegistration() { return Promise.resolve(undefined); }, "getRegistration");
-      win.ServiceWorkerContainer.prototype.getRegistrations = native.label(function getRegistrations() { return Promise.resolve([]); }, "getRegistrations");
+      if (cfg.emulateServiceWorker) {
+        const swemu = installSwEmu(core);
+        core.swemu = swemu;
+        win.ServiceWorkerContainer.prototype.register = native.label(function register(scriptURL) { return swemu.register(scriptURL); }, "register");
+        win.ServiceWorkerContainer.prototype.getRegistration = native.label(function getRegistration() { return Promise.resolve(swemu.registration || undefined); }, "getRegistration");
+        win.ServiceWorkerContainer.prototype.getRegistrations = native.label(function getRegistrations() { return Promise.resolve(swemu.registration ? [swemu.registration] : []); }, "getRegistrations");
+        try { win.Object.defineProperty(win.navigator.serviceWorker, "controller", { configurable: true, get() { return swemu.controller || null; } }); } catch {}
+        try { win.Object.defineProperty(win.navigator.serviceWorker, "ready", { configurable: true, get() { return swemu.ready; } }); } catch {}
+      } else {
+        const stubReg = () => Promise.resolve({ installing: null, waiting: null, active: null, scope: core.currentUrl(), update() { return Promise.resolve(); }, unregister() { return Promise.resolve(true); }, addEventListener() {}, removeEventListener() {} });
+        win.ServiceWorkerContainer.prototype.register = native.label(function register() { return stubReg(); }, "register");
+        win.ServiceWorkerContainer.prototype.getRegistration = native.label(function getRegistration() { return Promise.resolve(undefined); }, "getRegistration");
+        win.ServiceWorkerContainer.prototype.getRegistrations = native.label(function getRegistrations() { return Promise.resolve([]); }, "getRegistrations");
+      }
     }
   } catch {}
 
