@@ -15,6 +15,7 @@ const STRIP = ["integrity", "nonce", "crossorigin"];
 export function rewriteHtmlDoc(html, core) {
   const doc = new core.realWindow.DOMParser().parseFromString(html, "text/html");
   const scripts = [];
+  const importmap = {};
 
   const all = doc.querySelectorAll("*");
   for (const el of all) {
@@ -56,6 +57,12 @@ export function rewriteHtmlDoc(html, core) {
 
     if (tag === "script") {
       const type = (el.getAttribute("type") || "").toLowerCase();
+      if (type === "importmap") {
+        try { Object.assign(importmap, JSON.parse(el.textContent || "{}")); } catch {}
+        el.textContent = "";
+        el.setAttribute("data-swf-neutralized", "1");
+        continue;
+      }
       const runnable = type === "" || type === "text/javascript" || type === "application/javascript" || type === "module" || type === "text/ecmascript";
       if (runnable) {
         scripts.push({
@@ -78,5 +85,5 @@ export function rewriteHtmlDoc(html, core) {
     head.insertBefore(st, head.firstChild);
   }
 
-  return { doc, scripts };
+  return { doc, scripts, importmap };
 }

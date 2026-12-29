@@ -4,7 +4,7 @@ import { makeFetch, makeXHR, makeWebSocket, makeEventSource } from "./client/net
 import { installDom } from "./client/dom.js";
 import { makeWorker, makeImportScripts } from "./client/worker.js";
 import { installNativeHide } from "./client/nativehide.js";
-import { rewriteJs } from "./rewrite/js.js";
+import { rewriteJs, findModuleSources } from "./rewrite/js.js";
 import { rewriteCss } from "./rewrite/css.js";
 import { rewriteHtmlDoc } from "./rewrite/html.js";
 
@@ -26,6 +26,33 @@ export function boot() {
 
   const core = { realWindow: win, sf: {} };
   const bridge = makeBridge(win, win.parent, secret);
+
+  const SWF_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+  function forgeHeaders(opts) {
+    const h = (opts && opts.headers) ? opts.headers.slice() : [];
+    const has = (n) => h.some((p) => String(p[0]).toLowerCase() === n);
+    const dest = (opts && opts.dest) || "document";
+    if (!has("user-agent")) h.push(["user-agent", SWF_UA]);
+    if (!has("accept-language")) h.push(["accept-language", "en-US,en;q=0.9"]);
+    if (!has("accept")) {
+      h.push(["accept",
+        dest === "style" ? "text/css,*/*;q=0.1" :
+        dest === "script" ? "*/*" :
+        dest === "image" ? "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8" :
+        dest === "font" ? "application/font-woff2,font/woff2,*/*;q=0.8" :
+        dest === "fetch" ? "*/*" :
+        "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7"]);
+    }
+    if (!has("sec-ch-ua")) {
+      h.push(["sec-ch-ua", '"Google Chrome";v="131", "Chromium";v="131", "Not(A:Brand";v="24"'], ["sec-ch-ua-mobile", "?0"], ["sec-ch-ua-platform", '"Windows"']);
+    }
+    if (dest === "document" && !has("sec-fetch-mode")) {
+      h.push(["sec-fetch-dest", "document"], ["sec-fetch-mode", "navigate"], ["sec-fetch-site", "none"], ["sec-fetch-user", "?1"], ["upgrade-insecure-requests", "1"]);
+    }
+    return h;
+  }
+  const rawRequest = bridge.request.bind(bridge);
+  bridge.request = (url, opts = {}) => rawRequest(url, Object.assign({}, opts, { headers: forgeHeaders(opts) }));
   core.bridge = bridge;
 
   core.currentUrl = () => currentUrlVal;
@@ -80,11 +107,59 @@ export function boot() {
   core.makeImportScripts = () => makeImportScripts(core);
   core.fetch = makeFetch(core);
 
+  const moduleBlobs = new Map();
+  const importMap = { imports: {}, scopes: {} };
+  core.setImportMap = (m) => {
+    if (!m) return;
+    if (m.imports) Object.assign(importMap.imports, m.imports);
+    if (m.scopes) Object.assign(importMap.scopes, m.scopes);
+  };
+  function resolveSpecifier(spec, base) {
+    if (/^(blob:|data:)/i.test(spec)) return spec;
+    const bare = !/^(\.?\.?\/|[a-z][a-z0-9+.-]*:)/i.test(spec);
+    if (bare) {
+      if (importMap.imports[spec]) return core.resolve(importMap.imports[spec]);
+      for (const k in importMap.imports) {
+        if (k.endsWith("/") && spec.startsWith(k)) return core.resolve(importMap.imports[k] + spec.slice(k.length));
+      }
+      return null;
+    }
+    try { return new URL(spec, base || currentUrlVal).href; } catch { return null; }
+  }
+  async function rewriteModuleImports(code, base, chain) {
+    chain = chain || new Set();
+    let edits;
+    try { edits = findModuleSources(code); } catch { edits = []; }
+    if (!edits.length) return code;
+    const resolved = await Promise.all(edits.map(async (e) => {
+      const target = resolveSpecifier(e.value, base);
+      if (!target) return null;
+      if (/^(blob:|data:)/i.test(target)) return { start: e.start, end: e.end, url: target };
+      if (!/^https?:/i.test(target)) return null;
+      if (chain.has(target)) return null;
+      try { return { start: e.start, end: e.end, url: await loadModuleBlob(target, chain) }; } catch { return null; }
+    }));
+    const live = resolved.filter(Boolean).sort((a, b) => b.start - a.start);
+    for (const r of live) code = code.slice(0, r.start) + JSON.stringify(r.url) + code.slice(r.end);
+    return code;
+  }
+  function loadModuleBlob(abs, chain) {
+    if (moduleBlobs.has(abs)) return moduleBlobs.get(abs);
+    const promise = (async () => {
+      const res = await bridge.request(abs, { dest: "script" });
+      let src = core.rewrite(new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0))));
+      const next = new Set(chain); next.add(abs);
+      src = await rewriteModuleImports(src, abs, next);
+      return win.URL.createObjectURL(new win.Blob([src], { type: "text/javascript" }));
+    })();
+    moduleBlobs.set(abs, promise);
+    return promise;
+  }
+  core.moduleBlobFor = loadModuleBlob;
+  core.rewriteModuleImports = rewriteModuleImports;
   core.importModule = async (spec) => {
-    const abs = core.resolve(spec);
-    const res = await bridge.request(abs);
-    const src = core.rewrite(new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0))));
-    const url = win.URL.createObjectURL(new win.Blob([src], { type: "text/javascript" }));
+    const abs = resolveSpecifier(spec, currentUrlVal) || core.resolve(spec);
+    const url = await loadModuleBlob(abs);
     return win.import ? win.import(url) : import(url);
   };
 
@@ -145,30 +220,33 @@ export function boot() {
       return;
     }
     const html = new TextDecoder().decode(bytes);
-    const { doc, scripts } = rewriteHtmlDoc(html, core);
+    const { doc, scripts, importmap } = rewriteHtmlDoc(html, core);
+    core.setImportMap(importmap);
     if (core.dom) core.dom.resetFouc();
     const newRoot = win.document.importNode(doc.documentElement, true);
     win.document.replaceChild(newRoot, win.document.documentElement);
     core.processTree(win.document.documentElement);
-    if (core.dom) core.dom.revealWhenStyled();
+    if (core.dom) { core.dom.holdScripts(); core.dom.revealWhenStyled(); }
     for (const s of scripts) await runScript(s);
     notify();
     win.document.dispatchEvent(new win.Event("DOMContentLoaded", { bubbles: true }));
     win.dispatchEvent(new win.Event("load"));
+    if (core.dom) core.dom.releaseScripts();
+  }
+
+  function execModule(url) {
+    return new Promise((resolve) => {
+      const el = win.document.createElement("script");
+      el.type = "module";
+      el.addEventListener("load", resolve, { once: true });
+      el.addEventListener("error", resolve, { once: true });
+      el.src = url;
+      (win.document.head || win.document.documentElement).appendChild(el);
+    });
   }
 
   function execScript(s, rewritten) {
     const el = win.document.createElement("script");
-    if (s.module) {
-      el.type = "module";
-      const url = win.URL.createObjectURL(new win.Blob([rewritten], { type: "text/javascript" }));
-      return new Promise((resolve) => {
-        el.addEventListener("load", resolve, { once: true });
-        el.addEventListener("error", resolve, { once: true });
-        el.src = url;
-        (win.document.head || win.document.documentElement).appendChild(el);
-      });
-    }
     el.textContent = rewritten;
     if (s.external && s.src) { try { win.Object.defineProperty(el, "src", { get() { return s.src; }, configurable: true }); } catch {} }
     (win.document.head || win.document.documentElement).appendChild(el);
@@ -178,9 +256,19 @@ export function boot() {
 
   async function runScript(s) {
     try {
+      if (s.module) {
+        let url;
+        if (s.external && s.src) url = await core.moduleBlobFor(core.resolve(s.src));
+        else {
+          let src = await core.rewriteModuleImports(core.rewrite(s.text || ""), currentUrlVal);
+          url = win.URL.createObjectURL(new win.Blob([src], { type: "text/javascript" }));
+        }
+        await execModule(url);
+        return;
+      }
       let src = s.text;
       if (s.external && s.src) {
-        const res = await bridge.request(s.src);
+        const res = await bridge.request(s.src, { dest: "script" });
         src = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
       }
       const rewritten = core.rewrite(src);

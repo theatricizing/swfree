@@ -7,25 +7,44 @@ export function installDom(core) {
   const win = core.realWindow;
   const doc = win.document;
 
-  let styleTotal = 0, styleDone = 0, revealed = false, quietTimer = null, hardTimer = null;
+  let pending = 0, scriptsPending = 0, revealed = false, quietTimer = null, hardTimer = null;
+  const QUIET = 300, HARD = 6000, SHEET_TIMEOUT = 8000;
   const raf = win.requestAnimationFrame ? win.requestAnimationFrame.bind(win) : (fn) => win.setTimeout(fn, 16);
 
   function reveal() { try { const s = win.document.getElementById("swf-fouc"); if (s && s.parentNode) s.parentNode.removeChild(s); } catch {} }
+  function clearQuiet() { if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; } }
   function doReveal() {
     if (revealed) return;
     revealed = true;
-    if (hardTimer) win.clearTimeout(hardTimer);
-    if (quietTimer) win.clearTimeout(quietTimer);
+    clearQuiet();
+    if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; }
     raf(() => raf(() => reveal()));
   }
-  function scheduleReveal() {
+  function tick() {
     if (revealed) return;
-    if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; }
-    if (styleDone < styleTotal) return;
-    quietTimer = win.setTimeout(() => { quietTimer = null; if (revealed) return; if (styleDone >= styleTotal) doReveal(); else scheduleReveal(); }, 650);
+    clearQuiet();
+    if (pending > 0 || scriptsPending > 0) return;
+    quietTimer = win.setTimeout(() => {
+      quietTimer = null;
+      if (revealed) return;
+      if (pending > 0 || scriptsPending > 0) { tick(); return; }
+      doReveal();
+    }, QUIET);
   }
-  function resetFouc() { styleTotal = 0; styleDone = 0; revealed = false; if (quietTimer) { win.clearTimeout(quietTimer); quietTimer = null; } if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } }
-  function revealWhenStyled() { hardTimer = win.setTimeout(() => doReveal(), 10000); scheduleReveal(); }
+  function styleDone() { if (pending > 0) pending--; tick(); }
+  function trackSheet(el) {
+    if (revealed) return;
+    pending++;
+    let settled = false;
+    const done = () => { if (settled) return; settled = true; styleDone(); };
+    try { el.addEventListener("load", done, { once: true }); el.addEventListener("error", done, { once: true }); } catch {}
+    win.setTimeout(done, SHEET_TIMEOUT);
+    return done;
+  }
+  function holdScripts() { scriptsPending++; }
+  function releaseScripts() { if (scriptsPending > 0) scriptsPending--; tick(); }
+  function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } }
+  function revealWhenStyled() { if (hardTimer) win.clearTimeout(hardTimer); hardTimer = win.setTimeout(() => doReveal(), HARD); tick(); }
 
   const relTo = (u, base) => { try { return new win.URL(u, base || core.currentUrl()).href; } catch { return String(u); } };
 
@@ -66,7 +85,7 @@ export function installDom(core) {
   }
 
   async function blobFor(abs, asCss, asJs) {
-    const res = await core.bridge.request(abs);
+    const res = await core.bridge.request(abs, { dest: asCss ? "style" : asJs ? "script" : "fetch" });
     let bytes = new Uint8Array(res.body || new ArrayBuffer(0));
     let type = ctype(res.headers, asJs ? "text/javascript" : asCss ? "text/css" : "application/octet-stream");
     if (asCss) { bytes = new TextEncoder().encode(await blobifyCss(new TextDecoder().decode(bytes), abs, 0)); type = "text/css"; }
@@ -111,13 +130,8 @@ export function installDom(core) {
       if (href) {
         el.__swfDone = 1;
         if (rel.includes("stylesheet")) {
-          styleTotal++;
-          let settled = false;
-          const done = () => { if (settled) return; settled = true; styleDone++; scheduleReveal(); };
-          try { el.addEventListener("load", done, { once: true }); el.addEventListener("error", done, { once: true }); } catch {}
-          win.setTimeout(done, 10000);
-          scheduleReveal();
-          try { el.href = await blobFor(href, true, false); } catch { done(); }
+          const done = trackSheet(el);
+          try { el.href = await blobFor(href, true, false); } catch { if (done) done(); }
         }
         else if (rel.includes("preload") || rel.includes("modulepreload") || rel.includes("prefetch")) { el.removeAttribute("data-swf-href"); }
         else { try { el.href = await blobFor(href, false, false); } catch {} }
@@ -188,7 +202,9 @@ export function installDom(core) {
         const abs = core.resolve(v);
         this.__swfRealUrl = abs;
         if (this.tagName && this.tagName.toLowerCase() === "iframe") { try { this.removeAttribute("srcdoc"); } catch {} d.set.call(this, core.bootUrlFor(abs)); return; }
-        blobFor(abs, css, js).then((b) => d.set.call(this, b)).catch(() => {});
+        let done = null;
+        if (css && this.tagName && this.tagName.toLowerCase() === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet")) done = trackSheet(this);
+        blobFor(abs, css, js).then((b) => d.set.call(this, b)).catch(() => { if (done) done(); });
       },
     });
   }
@@ -223,7 +239,8 @@ export function installDom(core) {
       const abs = core.resolve(String(value));
       const asJs = tag === "script";
       const asCss = tag === "link" && (this.getAttribute("rel") || "").toLowerCase().includes("stylesheet");
-      blobFor(abs, asCss, asJs).then((b) => realSetAttribute.call(this, name, b)).catch(() => {});
+      let done = asCss ? trackSheet(this) : null;
+      blobFor(abs, asCss, asJs).then((b) => realSetAttribute.call(this, name, b)).catch(() => { if (done) done(); });
       return;
     }
     return realSetAttribute.call(this, name, value);
@@ -271,5 +288,5 @@ export function installDom(core) {
 
   try { win.open = core.native.label(function open(u, ...rest) { return core.openWindow(u, ...rest); }, "open"); } catch {}
 
-  return { processTree, resetFouc, revealWhenStyled };
+  return { processTree, resetFouc, revealWhenStyled, holdScripts, releaseScripts };
 }

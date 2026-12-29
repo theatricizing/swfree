@@ -40,6 +40,19 @@ function tryParse(code) {
   return null;
 }
 
+export function findModuleSources(code) {
+  let ast;
+  try { ast = Parser.parse(code, Object.assign({ sourceType: "module" }, PARSE_OPTS)); }
+  catch { return []; }
+  const out = [];
+  for (const node of ast.body) {
+    if ((node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") && node.source) {
+      out.push({ start: node.source.start, end: node.source.end, value: node.source.value });
+    }
+  }
+  return out;
+}
+
 function isFn(n) {
   return n && (n.type === "FunctionDeclaration" || n.type === "FunctionExpression" || n.type === "ArrowFunctionExpression");
 }
