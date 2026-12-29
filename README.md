@@ -25,14 +25,16 @@ Open <http://localhost:8080>, type a URL, press Enter.
 
 ### Demo server
 
-`server.mjs` serves the example and `dist/`, and exposes a relay endpoint, `POST /__fetch?url=…`, that fetches the target **server-side** and returns the bytes (status + headers travel in `x-swf-*` response headers). The example's transport (`serverTransport()` in `example/index.html`) is a `proxy-transports` transport that calls `/__fetch`. This exists so the demo works without you standing up a Wisp server.
+`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`@mercuryworkshop/epoxy-transport`](https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport) from jsDelivr and talks to that endpoint, so the demo does real **client-side TLS over Wisp** — the same kind of transport you'd run in production, no service worker involved.
 
 ```bash
 node server.mjs 8080            # port (default 8080)
 node server.mjs 8080 127.0.0.1  # port + bind host
 ```
 
-> The relay is a **dev-only open relay**: it will fetch any URL for any caller. Do not leave it exposed on a public host.
+It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if epoxy can't start. The status chip shows which transport is live (`epoxy` or `relay`).
+
+> Both the Wisp endpoint and the `/__fetch` relay are **dev-only open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
 
 ## Using a real transport
 
@@ -40,9 +42,9 @@ swfree only knows the `ProxyTransport` interface, so any `proxy-transports` tran
 
 ```js
 import { createFrame } from "swfree";
-import { EpoxyTransport } from "@mercuryworkshop/epoxy-transport";
+import EpoxyTransport from "@mercuryworkshop/epoxy-transport";
 
-const transport = new EpoxyTransport({ wisp: "wss://your-wisp-server/" });
+const transport = new EpoxyTransport({ wisp: "wss://your-wisp-server/wisp/" });
 const frame = createFrame(document.getElementById("view"), { transport });
 frame.go("https://example.com");
 ```
@@ -87,7 +89,7 @@ frame.destroy();
 ## Known limitations (alpha)
 
 - Many dynamic, login-heavy, or framework-heavy sites break.
-- The demo transport does not relay WebSockets; use a real `proxy-transports` transport for those.
+- WebSockets relay through transports whose `connect()` is implemented (epoxy does); the `/__fetch` relay fallback does not.
 - Worker/`importScripts` initial script loads are synchronous and limited; nested workers are incomplete.
 - CSS `url()` is rewritten to absolute, not always blobbed.
 - `EventSource` is a non-streaming best-effort.

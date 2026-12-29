@@ -2,6 +2,7 @@ import { createServer } from "http";
 import { readFile } from "fs/promises";
 import { extname, join, normalize } from "path";
 import { fileURLToPath } from "url";
+import { server as wisp } from "@mercuryworkshop/wisp-js/server";
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const PORT = Number(process.argv[2] || process.env.PORT || 8080);
@@ -73,7 +74,7 @@ async function serveStatic(req, res, pathname) {
   }
 }
 
-createServer(async (req, res) => {
+const httpServer = createServer(async (req, res) => {
   const u = new URL(req.url, "http://" + (req.headers.host || "localhost"));
   if (req.method === "OPTIONS") { cors(res); res.writeHead(204); res.end(); return; }
   if (u.pathname === "/__fetch") {
@@ -82,6 +83,15 @@ createServer(async (req, res) => {
     return relay(req, res, target);
   }
   return serveStatic(req, res, u.pathname);
-}).listen(PORT, HOST, () => {
+});
+
+httpServer.on("upgrade", (req, socket, head) => {
+  const path = (req.url || "").split("?")[0].replace(/\/+$/, "");
+  if (path === "/wisp") { wisp.routeRequest(req, socket, head); return; }
+  socket.destroy();
+});
+
+httpServer.listen(PORT, HOST, () => {
   console.log("swfree demo server on http://" + HOST + ":" + PORT + "  (open /)");
+  console.log("wisp endpoint   ws://" + HOST + ":" + PORT + "/wisp  (epoxy-transport)");
 });
