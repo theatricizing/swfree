@@ -1,0 +1,113 @@
+# swfree
+
+A service-worker-free web proxy. It rewrites a page's JavaScript with an [acorn](https://github.com/acornjs/acorn) AST pass and installs in-frame API shims, so it proxies without a `ServiceWorker` and without a WASM rewriter. Transports plug in through the [`proxy-transports`](https://www.npmjs.com/package/@mercuryworkshop/proxy-transports) interface, and it exposes a small Scramjet-style frame API.
+
+> ## ⚠️ Alpha
+> swfree is **early alpha**. It is a from-scratch experiment and **most real websites will not work yet** — expect broken layouts, failed logins, dead scripts, and sites that render blank. Simple and static pages work best. Do not rely on it for anything. Interfaces will change without notice.
+
+## Why no service worker
+
+Service workers are easy to detect, get unregistered by some filters, and need a secure context + scope gymnastics. swfree does all of its work inside the page:
+
+- The **parent page** holds the transport and the frame API.
+- The proxied page lives in a `blob:` **iframe**. Its injected runtime asks the parent for bytes over `postMessage` (transferring `ArrayBuffer`s), so every blob URL it creates belongs to the frame's own origin.
+- All rewriting (HTML, CSS, and acorn JS) happens in-frame.
+
+## Quick start
+
+```bash
+npm install
+npm run build        # -> dist/swfree.js  (single file)
+node server.mjs      # demo server on http://localhost:8080
+```
+
+Open <http://localhost:8080>, type a URL, press Enter.
+
+### Demo server
+
+`server.mjs` serves the example and `dist/`, and exposes a relay endpoint, `POST /__fetch?url=…`, that fetches the target **server-side** and returns the bytes (status + headers travel in `x-swf-*` response headers). The example's transport (`serverTransport()` in `example/index.html`) is a `proxy-transports` transport that calls `/__fetch`. This exists so the demo works without you standing up a Wisp server.
+
+```bash
+node server.mjs 8080            # port (default 8080)
+node server.mjs 8080 127.0.0.1  # port + bind host
+```
+
+> The relay is a **dev-only open relay**: it will fetch any URL for any caller. Do not leave it exposed on a public host.
+
+## Using a real transport
+
+swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (epoxy / libcurl over Wisp):
+
+```js
+import { createFrame } from "swfree";
+import { EpoxyTransport } from "@mercuryworkshop/epoxy-transport";
+
+const transport = new EpoxyTransport({ wisp: "wss://your-wisp-server/" });
+const frame = createFrame(document.getElementById("view"), { transport });
+frame.go("https://example.com");
+```
+
+The built-in `fetchTransport()` is itself a `ProxyTransport` over `window.fetch` (useful for same-origin / CORS-enabled targets and tests). The default when no transport is passed is `fetchTransport()`.
+
+### The interface swfree builds against
+
+```ts
+interface ProxyTransport {
+  init(): Promise<void>;
+  ready: boolean;
+  connect(url, protocols, headers, onopen, onmessage, onclose, onerror): [send, close];
+  request(remote: URL, method, body, headers, signal): Promise<TransferrableResponse>;
+}
+```
+
+## Frame API
+
+```js
+const frame = createFrame(target, { transport });
+// target: an <iframe> to adopt, or a container to append a new one to.
+
+frame.go(url);        // navigate
+frame.back();
+frame.forward();
+frame.reload();
+frame.on("navigate", (url, title) => { /* address bar */ });
+frame.frame;          // the underlying <iframe>
+frame.destroy();
+```
+
+## What it does today
+
+- Acorn JS rewrite (scope-aware) of `location`, `window`/`self`/`globalThis`/`top`/`parent`, `history`, `postMessage`, `eval` (kept as direct eval, arg rewritten), `new Function`, dynamic `import()`, `fetch`/`XMLHttpRequest`/`WebSocket`/`EventSource`/`Worker`/`SharedWorker`/`importScripts`.
+- `$sf` shims: a `location` proxy that reports the **proxied** URL, window/document proxies, and `fetch`/XHR/WebSocket/EventSource/history over the transport bridge.
+- HTML + CSS rewriting, resource blobbing through the transport, and a `MutationObserver` for dynamically-inserted nodes.
+- Links are neutralized to `javascript:void(0)` with the real target stashed on `data-swf-href`, so a missed click (or middle-click / open-in-new-tab) can't reach the real origin; navigation is driven from the stash.
+- A FOUC guard that keeps the page hidden until stylesheets apply.
+- Native-hiding of the `$sf` internals (`toString`, enumeration) so bot/anti-proxy checks see less.
+
+## Known limitations (alpha)
+
+- Many dynamic, login-heavy, or framework-heavy sites break.
+- The demo transport does not relay WebSockets; use a real `proxy-transports` transport for those.
+- Worker/`importScripts` initial script loads are synchronous and limited; nested workers are incomplete.
+- CSS `url()` is rewritten to absolute, not always blobbed.
+- `EventSource` is a non-streaming best-effort.
+- ES module graphs are only partially handled.
+- No cross-session cookie persistence.
+
+## Build
+
+`npm run build` bundles everything (including the in-frame runtime, which is embedded as a string) into a single `dist/swfree.js` via esbuild.
+
+```
+src/
+  index.js            entry / exports
+  frame.js            parent-side Frame API + transport bridge server
+  runtime.js          in-frame runtime (bundled + injected)
+  transports.js       fetchTransport(), resolveTransport()
+  client/             shims, bridge, net, dom, worker, nativehide
+  rewrite/            js (acorn), html, css
+```
+
+## License
+
+MIT
