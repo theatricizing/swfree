@@ -7,7 +7,7 @@ A service-worker-free web proxy. It rewrites a page's JavaScript with an [acorn]
 
 ## Live demo
 
-A hosted instance runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`epoxy-transport`](https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport) over Wisp (real client-side TLS, no service worker). It's a best-effort alpha demo: it may be slow, break on many sites, or go down. Please don't abuse it.
+A hosted instance runs at **<https://swfree.zaka13.com/>** — type a URL and press Enter. It uses [`rtls`](https://github.com/zaka13alt/rtls) over Wisp — a Rust/BoringSSL transport that emits a real **Chrome JA4 + HTTP/2 fingerprint**, so TLS-fingerprinting sites don't bail — no service worker. It's a best-effort alpha demo: it may be slow, break on many sites, or go down. Please don't abuse it.
 
 ## Why no service worker
 
@@ -29,26 +29,26 @@ Open <http://localhost:8080>, type a URL, press Enter.
 
 ### Demo server
 
-`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`@mercuryworkshop/epoxy-transport`](https://www.npmjs.com/package/@mercuryworkshop/epoxy-transport) from jsDelivr and talks to that endpoint, so the demo does real **client-side TLS over Wisp** — the same kind of transport you'd run in production, no service worker involved.
+`server.mjs` serves the example and `dist/`, and runs a **Wisp server** ([`@mercuryworkshop/wisp-js`](https://www.npmjs.com/package/@mercuryworkshop/wisp-js)) at `ws(s)://<host>/wisp/`. The example (`example/index.html`) loads [`rtls`](https://github.com/zaka13alt/rtls) as an ES module from jsDelivr (the `.wasm` auto-resolves alongside it) and talks to that endpoint, so the demo does real **Chrome-TLS + HTTP/2 over Wisp** — the handshake runs client-side in BoringSSL/wasm, so the JA4/H2 fingerprint is Chrome's regardless of the exit IP, no service worker involved.
 
 ```bash
 node server.mjs 8080            # port (default 8080)
 node server.mjs 8080 127.0.0.1  # port + bind host
 ```
 
-It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if epoxy can't start. The status chip shows which transport is live (`epoxy` or `relay`).
+It also keeps a server-side relay, `POST /__fetch?url=…` (fetches the target server-side; status + headers travel in `x-swf-*` response headers). The example falls back to this `serverTransport()` only if rtls can't start. The status chip shows which transport is live (`rtls` or `relay`).
 
 > Both the Wisp endpoint and the `/__fetch` relay are **dev-only open relays**: they will proxy any URL for any caller. Do not leave them exposed on a public host.
 
 ## Using a real transport
 
-swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (epoxy / libcurl over Wisp):
+swfree only knows the `ProxyTransport` interface, so any `proxy-transports` transport drops in (rtls / epoxy / libcurl over Wisp). The demo uses [`rtls`](https://github.com/zaka13alt/rtls) for a real Chrome TLS/H2 fingerprint:
 
 ```js
 import { createFrame } from "swfree";
-import EpoxyTransport from "@mercuryworkshop/epoxy-transport";
+import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
 
-const transport = new EpoxyTransport({ wisp: "wss://your-wisp-server/wisp/" });
+const transport = new RtlsTransport({ wisp: "wss://your-wisp-server/wisp/" });
 const frame = createFrame(document.getElementById("view"), { transport });
 frame.go("https://example.com");
 ```
