@@ -6,18 +6,18 @@
 <title>swfree demo</title>
 <style>
   :root {
-    --bg: #0d0f14;
-    --bg2: #14171f;
-    --bg3: #1b1f29;
-    --panel: #0f1218;
-    --line: #272c38;
-    --line2: #333a49;
-    --fg: #e7eaf0;
-    --dim: #949cad;
-    --accent: #7cc4ff;
-    --accent2: #a98bff;
-    --gold: #d6b36a;
-    --green: #6fd08c;
+    --bg: #000000;
+    --bg2: #0b0b0b;
+    --bg3: #161616;
+    --panel: #080808;
+    --line: #222222;
+    --line2: #333333;
+    --fg: #ededed;
+    --dim: #828282;
+    --accent: #ffffff;
+    --accent2: #ffffff;
+    --gold: #c7c7c7;
+    --green: #dcdcdc;
     color-scheme: dark;
   }
   * { box-sizing: border-box; }
@@ -66,9 +66,9 @@
   .addr { flex: 1; padding: 9px 13px; border-radius: 9px; border: 1px solid var(--line2);
     background: var(--panel); color: var(--fg); font-size: 13px; }
   .addr:focus { outline: none; border-color: var(--accent); }
-  .btn { background: linear-gradient(180deg, var(--accent), #5aa8ef); color: #06243d; border: 0;
+  .btn { background: #f0f0f0; color: #000; border: 0;
     border-radius: 9px; padding: 9px 16px; cursor: pointer; font-weight: 700; font-size: 13px; }
-  .btn:hover { filter: brightness(1.08); }
+  .btn:hover { background: #fff; }
   #status, #pgstatus { font-size: 12px; color: var(--dim); min-width: 44px; text-align: center; }
 
   .browser-wrap { position: relative; flex: 1; min-height: 0; }
@@ -78,8 +78,7 @@
     padding: 54px clamp(20px, 8vw, 120px); }
   .welcome.hidden { display: none; }
   .welcome h1 { font-size: 34px; margin: 0 0 6px; }
-  .welcome h1 .g { background: linear-gradient(90deg, var(--accent), var(--accent2));
-    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .welcome h1 .g { color: #fff; }
   .welcome .sub { color: var(--dim); font-size: 13px; margin-bottom: 26px; }
   .welcome h2 { font-size: 17px; margin: 26px 0 6px; color: var(--accent); }
   .welcome p { color: #c4cad6; max-width: 760px; margin: 8px 0; }
@@ -103,7 +102,7 @@
   .subtabs { display: flex; gap: 1px; background: var(--line); border-radius: 8px; overflow: hidden; }
   .subtab { background: var(--bg3); color: var(--dim); border: 0; padding: 7px 13px; cursor: pointer;
     font-size: 12px; font-weight: 600; }
-  .subtab.active { background: var(--accent); color: #06243d; }
+  .subtab.active { background: #f0f0f0; color: #000; }
   .subtab:not(.active):hover { color: var(--fg); }
   .origin { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line2);
     background: var(--panel); color: var(--fg); font-size: 12px; min-width: 190px; flex: 1; }
@@ -115,8 +114,8 @@
     border: 0; resize: none; padding: 14px 16px; background: var(--panel); color: var(--fg);
     font-size: 13px; line-height: 1.55; tab-size: 2; overflow: auto; }
   textarea:focus { outline: none; }
-  pre.out { color: #cfe6ff; white-space: pre-wrap; word-break: break-word; }
-  pre.out .hl { color: var(--accent2); font-weight: 700; }
+  pre.out { color: #bdbdbd; white-space: pre-wrap; word-break: break-word; }
+  pre.out .hl { color: #fff; font-weight: 700; }
   .pg-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg2);
     border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); font-weight: 600; }
   .pg-head .lbl { color: var(--fg); }
@@ -130,7 +129,7 @@
   .srow .v { color: var(--gold); font-size: 13px; }
   .switch { position: relative; width: 42px; height: 24px; background: var(--line2);
     border-radius: 999px; cursor: pointer; transition: background .15s; flex: 0 0 auto; }
-  .switch.on { background: var(--green); }
+  .switch.on { background: #777; }
   .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
     border-radius: 50%; background: #fff; transition: left .15s; }
   .switch.on::after { left: 21px; }
