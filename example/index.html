@@ -5,45 +5,248 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>swfree demo</title>
 <style>
-  :root { color-scheme: light dark; }
+  :root {
+    --bg: #0d0f14;
+    --bg2: #14171f;
+    --bg3: #1b1f29;
+    --panel: #0f1218;
+    --line: #272c38;
+    --line2: #333a49;
+    --fg: #e7eaf0;
+    --dim: #949cad;
+    --accent: #7cc4ff;
+    --accent2: #a98bff;
+    --gold: #d6b36a;
+    --green: #6fd08c;
+    color-scheme: dark;
+  }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; font: 14px system-ui, sans-serif; }
-  body { display: flex; flex-direction: column; }
-  header { display: flex; gap: 8px; padding: 8px; background: #16181d; color: #e8eaed; align-items: center; }
-  header .brand { font-weight: 700; letter-spacing: .5px; color: #7cc4ff; padding: 0 6px; }
-  header button { background: #2a2d35; color: #e8eaed; border: 0; border-radius: 6px; padding: 7px 11px; cursor: pointer; font-size: 15px; line-height: 1; }
-  header button:hover { background: #363a44; }
-  header input { flex: 1; padding: 8px 12px; border-radius: 8px; border: 1px solid #3a3f4b; background: #0f1115; color: #e8eaed; font-size: 14px; }
-  #status { padding: 2px 8px; font-size: 12px; color: #9aa0aa; min-width: 60px; }
-  #view { flex: 1; border: 0; width: 100%; background: Canvas; }
-  .note { padding: 4px 10px; font-size: 12px; background: #1d1f26; color: #c9ad6a; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+    background: var(--bg); color: var(--fg);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  code, kbd, .mono, textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  .topbar {
+    display: flex; align-items: center; gap: 2px;
+    background: var(--bg2); border-bottom: 1px solid var(--line);
+    padding: 0 10px; height: 44px; flex: 0 0 auto;
+  }
+  .brand {
+    font-weight: 800; letter-spacing: .5px; font-size: 16px;
+    color: var(--accent); padding-right: 14px; display: flex; align-items: center; gap: 7px;
+  }
+  .brand .dot { width: 9px; height: 9px; border-radius: 50%;
+    background: radial-gradient(circle at 30% 30%, var(--accent), var(--accent2)); box-shadow: 0 0 10px var(--accent); }
+  .tabs { display: flex; gap: 2px; }
+  .tab {
+    background: transparent; color: var(--dim); border: 0; border-radius: 8px 8px 0 0;
+    padding: 11px 16px; cursor: pointer; font-size: 14px; font-weight: 600;
+    border-bottom: 2px solid transparent;
+  }
+  .tab:hover { color: var(--fg); background: var(--bg3); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); background: var(--bg3); }
+  .spacer { flex: 1; }
+  .ver { color: var(--dim); font-size: 12px; }
+  .ver b { color: var(--gold); }
+  .pill { font-size: 11px; padding: 3px 9px; border-radius: 999px; background: var(--bg3);
+    border: 1px solid var(--line2); color: var(--dim); }
+  .pill b { color: var(--green); }
+
+  .view { flex: 1; min-height: 0; display: none; flex-direction: column; }
+  .view.active { display: flex; }
+
+  .chrome { display: flex; gap: 7px; padding: 8px 10px; background: var(--bg2);
+    border-bottom: 1px solid var(--line); align-items: center; flex: 0 0 auto; }
+  .nav { background: var(--bg3); color: var(--fg); border: 1px solid var(--line2);
+    border-radius: 8px; width: 34px; height: 34px; cursor: pointer; font-size: 15px; line-height: 1; }
+  .nav:hover { background: var(--line2); }
+  .addr { flex: 1; padding: 9px 13px; border-radius: 9px; border: 1px solid var(--line2);
+    background: var(--panel); color: var(--fg); font-size: 13px; }
+  .addr:focus { outline: none; border-color: var(--accent); }
+  .btn { background: linear-gradient(180deg, var(--accent), #5aa8ef); color: #06243d; border: 0;
+    border-radius: 9px; padding: 9px 16px; cursor: pointer; font-weight: 700; font-size: 13px; }
+  .btn:hover { filter: brightness(1.08); }
+  #status, #pgstatus { font-size: 12px; color: var(--dim); min-width: 44px; text-align: center; }
+
+  .browser-wrap { position: relative; flex: 1; min-height: 0; }
+  #view, #pgview { border: 0; width: 100%; height: 100%; background: #fff; display: block; }
+
+  .welcome { position: absolute; inset: 0; overflow: auto; background: var(--bg);
+    padding: 54px clamp(20px, 8vw, 120px); }
+  .welcome.hidden { display: none; }
+  .welcome h1 { font-size: 34px; margin: 0 0 6px; }
+  .welcome h1 .g { background: linear-gradient(90deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .welcome .sub { color: var(--dim); font-size: 13px; margin-bottom: 26px; }
+  .welcome h2 { font-size: 17px; margin: 26px 0 6px; color: var(--accent); }
+  .welcome p { color: #c4cad6; max-width: 760px; margin: 8px 0; }
+  .welcome code { background: var(--bg3); padding: 1px 6px; border-radius: 5px; color: var(--gold); font-size: 12.5px; }
+  .welcome .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 12px; max-width: 900px; margin: 18px 0; }
+  .card { background: var(--bg2); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .card h3 { margin: 0 0 6px; font-size: 14px; color: var(--fg); }
+  .card p { font-size: 12.5px; color: var(--dim); margin: 0; }
+  .welcome a { color: var(--accent); }
+
+  .note { padding: 6px 12px; font-size: 12px; background: var(--bg3); color: var(--gold);
+    border-bottom: 1px solid var(--line); flex: 0 0 auto; }
+  .note b { color: var(--accent); }
+
+  .pg { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1px;
+    background: var(--line); }
+  .pg-left, .pg-right { background: var(--bg); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+  .pg-bar { display: flex; align-items: center; gap: 7px; padding: 7px 9px; background: var(--bg2);
+    border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .subtabs { display: flex; gap: 1px; background: var(--line); border-radius: 8px; overflow: hidden; }
+  .subtab { background: var(--bg3); color: var(--dim); border: 0; padding: 7px 13px; cursor: pointer;
+    font-size: 12px; font-weight: 600; }
+  .subtab.active { background: var(--accent); color: #06243d; }
+  .subtab:not(.active):hover { color: var(--fg); }
+  .origin { padding: 7px 10px; border-radius: 8px; border: 1px solid var(--line2);
+    background: var(--panel); color: var(--fg); font-size: 12px; min-width: 190px; flex: 1; }
+  .origin:focus { outline: none; border-color: var(--accent); }
+  .editors { flex: 1; min-height: 0; position: relative; }
+  .editor { position: absolute; inset: 0; display: none; }
+  .editor.active { display: block; }
+  textarea, pre.out { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0;
+    border: 0; resize: none; padding: 14px 16px; background: var(--panel); color: var(--fg);
+    font-size: 13px; line-height: 1.55; tab-size: 2; overflow: auto; }
+  textarea:focus { outline: none; }
+  pre.out { color: #cfe6ff; white-space: pre-wrap; word-break: break-word; }
+  pre.out .hl { color: var(--accent2); font-weight: 700; }
+  .pg-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; background: var(--bg2);
+    border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); font-weight: 600; }
+  .pg-head .lbl { color: var(--fg); }
+
+  .settings { padding: 30px clamp(20px, 6vw, 80px); overflow: auto; }
+  .settings h2 { font-size: 18px; color: var(--accent); margin: 0 0 14px; }
+  .srow { display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    padding: 13px 0; border-bottom: 1px solid var(--line); max-width: 680px; }
+  .srow .k { font-weight: 600; }
+  .srow .d { color: var(--dim); font-size: 12.5px; margin-top: 2px; max-width: 420px; }
+  .srow .v { color: var(--gold); font-size: 13px; }
+  .switch { position: relative; width: 42px; height: 24px; background: var(--line2);
+    border-radius: 999px; cursor: pointer; transition: background .15s; flex: 0 0 auto; }
+  .switch.on { background: var(--green); }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px;
+    border-radius: 50%; background: #fff; transition: left .15s; }
+  .switch.on::after { left: 21px; }
+  .settings a { color: var(--accent); }
 </style>
 </head>
 <body>
-<header>
-  <span class="brand">swfree</span>
-  <button id="back" title="Back">&#8592;</button>
-  <button id="fwd" title="Forward">&#8594;</button>
-  <button id="reload" title="Reload">&#8635;</button>
-  <input id="bar" placeholder="enter a url and press Enter" spellcheck="false" value="https://example.com">
-  <button id="go">Go</button>
-  <span id="status"></span>
-</header>
-<div class="note">Transport: <b>rtls</b> (Rust/BoringSSL <b>Chrome-TLS</b> + HTTP/2 over <b>Wisp</b>) via this server's <code>/wisp</code> endpoint &mdash; real Chrome JA4/H2 fingerprint, no service worker, so TLS-fingerprinting sites (e.g. Discord) don't bail. Falls back to the <code>/__fetch</code> relay if rtls can't start.</div>
-<iframe id="view"></iframe>
+
+<div class="topbar">
+  <span class="brand"><span class="dot"></span>swfree</span>
+  <div class="tabs">
+    <button class="tab active" data-view="browser">Browser</button>
+    <button class="tab" data-view="playground">Playground</button>
+    <button class="tab" data-view="settings">Settings</button>
+  </div>
+  <span class="spacer"></span>
+  <span class="pill">transport <b id="tpill">…</b></span>
+  <span class="ver">v<b id="verlbl">—</b></span>
+</div>
+
+<section class="view active" id="view-browser">
+  <div class="chrome">
+    <button class="nav" id="back" title="Back">&#8592;</button>
+    <button class="nav" id="fwd" title="Forward">&#8594;</button>
+    <button class="nav" id="reload" title="Reload">&#8635;</button>
+    <input class="addr" id="bar" placeholder="Enter a URL and press Enter" spellcheck="false" value="https://example.com">
+    <button class="btn" id="go">Go</button>
+    <span id="status"></span>
+  </div>
+  <div class="browser-wrap">
+    <iframe id="view"></iframe>
+    <div class="welcome" id="welcome">
+      <h1>Welcome to <span class="g">swfree</span></h1>
+      <div class="sub">A from-scratch, <b>service-worker-free</b> web proxy &mdash; v<span id="verlbl2">—</span></div>
+      <p>swfree renders proxied pages in a <code>blob:</code> iframe (real same-origin, not <code>srcdoc</code>),
+      rewrites JavaScript with an <b>acorn AST</b> pass, and routes traffic through a pluggable transport. No service
+      worker means the engine is just a script &mdash; it loads from any CDN and only needs a Wisp endpoint to reach.</p>
+      <div class="cards">
+        <div class="card"><h3>Browse</h3><p>Type a URL above to load it through swfree. Try <code>https://example.com</code> or <code>https://wikipedia.org</code>.</p></div>
+        <div class="card"><h3>Playground</h3><p>Paste HTML / CSS / JS, render it through swfree from a fake origin, and watch <code>location.href</code> report that origin.</p></div>
+        <div class="card"><h3>See the rewrite</h3><p>The Playground shows swfree's live JS rewrite output &mdash; identifiers remapped to the <code>$sf</code> namespace.</p></div>
+      </div>
+      <h2>Transport</h2>
+      <p>This demo uses <b>rtls</b> (Rust/BoringSSL Chrome-TLS + HTTP/2 over Wisp) &mdash; a real Chrome JA4/H2
+      fingerprint with no service worker, so TLS-fingerprinting sites don't bail. It falls back to a <code>/__fetch</code>
+      relay if rtls can't start.</p>
+      <p style="color:var(--dim);font-size:12.5px;margin-top:22px">
+        <a href="https://github.com/zaka13alt/swfree" target="_blank" rel="noopener">GitHub repository</a>
+      </p>
+    </div>
+  </div>
+</section>
+
+<section class="view" id="view-playground">
+  <div class="pg">
+    <div class="pg-left">
+      <div class="pg-bar">
+        <div class="subtabs" id="ed-tabs">
+          <button class="subtab active" data-ed="html">HTML</button>
+          <button class="subtab" data-ed="css">CSS</button>
+          <button class="subtab" data-ed="js">JS</button>
+          <button class="subtab" data-ed="out">Rewritten JS</button>
+        </div>
+        <input class="origin" id="pgorigin" spellcheck="false" value="https://playground.swfree/" title="Fake origin the page is served from">
+        <button class="btn" id="pgrun">Run &#9654;</button>
+      </div>
+      <div class="editors" id="editors">
+        <div class="editor active" data-ed="html"><textarea id="ed-html" spellcheck="false"></textarea></div>
+        <div class="editor" data-ed="css"><textarea id="ed-css" spellcheck="false"></textarea></div>
+        <div class="editor" data-ed="js"><textarea id="ed-js" spellcheck="false"></textarea></div>
+        <div class="editor" data-ed="out"><pre class="out" id="ed-out">Click "Run" or edit the JS to see swfree's rewrite output.</pre></div>
+      </div>
+    </div>
+    <div class="pg-right">
+      <div class="pg-head"><span class="lbl">Preview</span> &mdash; rendered through swfree <span class="spacer"></span><span id="pgstatus"></span></div>
+      <iframe id="pgview"></iframe>
+    </div>
+  </div>
+</section>
+
+<section class="view settings" id="view-settings">
+  <h2>Settings</h2>
+  <div class="srow">
+    <div><div class="k">Transport</div><div class="d">The active proxy transport for this session.</div></div>
+    <div class="v" id="set-transport">…</div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Wisp endpoint</div><div class="d">WebSocket endpoint the transport dials out through.</div></div>
+    <div class="v" id="set-wisp">…</div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Emulate service workers</div><div class="d">Experimental: run a page's service worker in a real Worker realm. May be unstable. Applies on next navigation.</div></div>
+    <div class="switch" id="set-swemu"></div>
+  </div>
+  <div class="srow">
+    <div><div class="k">Engine version</div><div class="d">swfree build loaded on this page.</div></div>
+    <div class="v" id="set-ver">…</div>
+  </div>
+  <div class="srow" style="border:0">
+    <div><div class="k">Source</div><div class="d">Service-worker-free proxy engine, acorn JS rewriter, blob render.</div></div>
+    <div class="v"><a href="https://github.com/zaka13alt/swfree" target="_blank" rel="noopener">github.com/zaka13alt/swfree</a></div>
+  </div>
+</section>
 
 <script src="/dist/swfree.js"></script>
 <script type="module">
   import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
 
-  var wispUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/wisp/";
+  const wispUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/wisp/";
+  let swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "");
 
   async function rtlsTransport() {
-    var t = new RtlsTransport({ wisp: wispUrl });
+    const t = new RtlsTransport({ wisp: wispUrl });
     await t.init();
     return t;
   }
-
   function serverTransport() {
     return {
       ready: true,
@@ -59,33 +262,129 @@
         try { hdrs = JSON.parse(r.headers.get("x-swf-headers") || "[]"); } catch {}
         return { body: buf, headers: hdrs, status: Number(r.headers.get("x-swf-status") || r.status), statusText: r.headers.get("x-swf-status-text") || "" };
       },
-      connect(url, protocols, requestHeaders, onopen, onmessage, onclose, onerror) {
-        onerror("websocket relay not enabled in /__fetch fallback");
-        return [function () {}, function () {}];
+      connect(url, protocols, rh, onopen, onmessage, onclose, onerror) { onerror("ws relay not enabled"); return [function () {}, function () {}]; },
+    };
+  }
+
+  let upstream = null, upstreamKind = "…";
+  const enc = new TextEncoder();
+
+  function buildDoc(html, css, js) {
+    let doc = (html || "").trim();
+    const styleTag = css && css.trim() ? ("<style>\n" + css + "\n</style>") : "";
+    const scriptTag = js && js.trim() ? ("<script>\n" + js + "\n</scr" + "ipt>") : "";
+    if (/<\/head>/i.test(doc)) doc = doc.replace(/<\/head>/i, styleTag + "</head>");
+    else if (/<body[^>]*>/i.test(doc)) doc = doc.replace(/<body([^>]*)>/i, "<head><meta charset=utf-8>" + styleTag + "</head><body$1>");
+    else doc = "<!doctype html><html><head><meta charset=utf-8>" + styleTag + "</head><body>\n" + doc + "\n</body></html>";
+    if (/<\/body>/i.test(doc)) doc = doc.replace(/<\/body>/i, scriptTag + "</body>");
+    else doc = doc + scriptTag;
+    return doc;
+  }
+
+  function playgroundTransport(getFiles) {
+    return {
+      ready: true,
+      async init() {},
+      async request(remote, method, body, headers, signal) {
+        let base;
+        try { base = new URL(getFiles().origin); } catch { base = null; }
+        const u = new URL(remote.href);
+        if (base && u.origin === base.origin) {
+          const f = getFiles();
+          const path = u.pathname.replace(/\/+$/, "") || "/";
+          let str = null, ctype = "text/html; charset=utf-8";
+          if (path === "/" || path === base.pathname.replace(/\/+$/, "") || /index\.html?$/i.test(path)) str = buildDoc(f.html, f.css, f.js);
+          else if (/style\.css$/i.test(path)) { str = f.css || ""; ctype = "text/css"; }
+          else if (/script\.js$/i.test(path)) { str = f.js || ""; ctype = "application/javascript"; }
+          if (str === null) return { body: new ArrayBuffer(0), headers: [["content-type", "text/plain"]], status: 404, statusText: "Not Found" };
+          return { body: enc.encode(str).buffer, headers: [["content-type", ctype]], status: 200, statusText: "OK" };
+        }
+        if (upstream) return upstream.request(remote, method, body, headers, signal);
+        return { body: new ArrayBuffer(0), headers: [], status: 502, statusText: "No upstream" };
+      },
+      connect(url, protocols, rh, onopen, onmessage, onclose, onerror) {
+        if (upstream) return upstream.connect(url, protocols, rh, onopen, onmessage, onclose, onerror);
+        onerror("no ws"); return [function () {}, function () {}];
       },
     };
   }
 
-  var bar = document.getElementById("bar");
-  var status = document.getElementById("status");
-  var frame = null;
+  const $ = (id) => document.getElementById(id);
 
-  function navigate() { if (!frame) return; status.textContent = "…"; frame.go(bar.value.trim()); }
-  document.getElementById("go").onclick = navigate;
-  bar.addEventListener("keydown", function (e) { if (e.key === "Enter") navigate(); });
-  document.getElementById("back").onclick = function () { if (frame) frame.back(); };
-  document.getElementById("fwd").onclick = function () { if (frame) frame.forward(); };
-  document.getElementById("reload").onclick = function () { if (frame) frame.reload(); };
+  document.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
+    document.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === "view-" + t.dataset.view));
+    if (t.dataset.view === "playground") ensurePlayground();
+  });
+
+  const bar = $("bar"), status = $("status"), welcome = $("welcome");
+  let frame = null;
+  function navigate() { if (!frame) return; welcome.classList.add("hidden"); status.textContent = "…"; frame.go(bar.value.trim()); }
+  $("go").onclick = navigate;
+  bar.addEventListener("keydown", (e) => { if (e.key === "Enter") navigate(); });
+  $("back").onclick = () => frame && frame.back();
+  $("fwd").onclick = () => frame && frame.forward();
+  $("reload").onclick = () => frame && frame.reload();
+
+  document.querySelectorAll("#ed-tabs .subtab").forEach((t) => t.onclick = () => {
+    document.querySelectorAll("#ed-tabs .subtab").forEach((x) => x.classList.toggle("active", x === t));
+    document.querySelectorAll("#editors .editor").forEach((e) => e.classList.toggle("active", e.dataset.ed === t.dataset.ed));
+    if (t.dataset.ed === "out") refreshRewrite();
+  });
+
+  const SAMPLE_HTML = '<h1>Hello from the swfree playground</h1>\n<p>This document is served from a <b>fake origin</b>.</p>\n<button id="b">Show location.href</button>\n<pre id="log"></pre>';
+  const SAMPLE_CSS = 'body{font:15px system-ui;margin:40px;color:#1b2330}\nh1{color:#2b6fd6}\nbutton{font:14px system-ui;padding:8px 14px;border:0;border-radius:8px;background:#2b6fd6;color:#fff;cursor:pointer}\npre{background:#f1f4f9;padding:12px;border-radius:8px;margin-top:14px;white-space:pre-wrap}';
+  const SAMPLE_JS = 'const log = document.getElementById("log");\nfunction show(){\n  log.textContent =\n    "location.href  = " + location.href + "\\n" +\n    "location.origin= " + location.origin + "\\n" +\n    "document.domain= " + document.domain + "\\n" +\n    "cookie         = " + (document.cookie || "(none)");\n}\ndocument.getElementById("b").addEventListener("click", show);\nshow();';
+
+  $("ed-html").value = SAMPLE_HTML;
+  $("ed-css").value = SAMPLE_CSS;
+  $("ed-js").value = SAMPLE_JS;
+
+  function getFiles() { return { origin: $("pgorigin").value.trim() || "https://playground.swfree/", html: $("ed-html").value, css: $("ed-css").value, js: $("ed-js").value }; }
+
+  function refreshRewrite() {
+    const out = $("ed-out");
+    try {
+      const rw = (window.SWFree && SWFree.rewriteJs) ? SWFree.rewriteJs($("ed-js").value) : "(rewriteJs unavailable)";
+      out.innerHTML = String(rw).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
+        .replace(/(\$sf)\b/g, '<span class="hl">$1</span>');
+    } catch (e) { out.textContent = "rewrite error: " + (e && e.message || e); }
+  }
+  $("ed-js").addEventListener("input", () => { if (document.querySelector('#ed-tabs .subtab[data-ed=out]').classList.contains("active")) refreshRewrite(); });
+
+  let pgFrame = null, pgReady = false;
+  function ensurePlayground() { if (!pgReady && upstream !== null) runPlayground(); }
+  function runPlayground() {
+    const f = getFiles();
+    const pgstatus = $("pgstatus");
+    pgstatus.textContent = "rendering…";
+    pgFrame = SWFree.createFrame($("pgview"), { transport: playgroundTransport(getFiles), emulateServiceWorker: swemu });
+    pgFrame.on("navigate", () => { pgstatus.textContent = "ready"; });
+    pgFrame.go(f.origin);
+    pgReady = true;
+    refreshRewrite();
+  }
+  $("pgrun").onclick = () => { pgReady = false; runPlayground(); };
+
+  const swSwitch = $("set-swemu");
+  swSwitch.classList.toggle("on", swemu);
+  swSwitch.onclick = () => { swemu = !swemu; swSwitch.classList.toggle("on", swemu); };
 
   (async function () {
-    var transport, kind;
     status.textContent = "starting…";
-    try { transport = await rtlsTransport(); kind = "rtls"; }
-    catch (e) { console.warn("[swfree] rtls unavailable, using /__fetch relay:", e && e.message || e); transport = serverTransport(); kind = "relay"; }
-    var swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "");
-    frame = SWFree.createFrame(document.getElementById("view"), { transport: transport, emulateServiceWorker: swemu });
-    frame.on("navigate", function (url) { bar.value = url; status.textContent = kind; });
-    status.textContent = kind;
+    $("tpill").textContent = "starting";
+    try { upstream = await rtlsTransport(); upstreamKind = "rtls"; }
+    catch (e) { console.warn("[swfree] rtls unavailable, using relay:", e && e.message || e); upstream = serverTransport(); upstreamKind = "relay"; }
+
+    const ver = (window.SWFree && SWFree.VERSION) || "?";
+    $("verlbl").textContent = ver; $("verlbl2").textContent = ver; $("set-ver").textContent = ver;
+    $("tpill").innerHTML = upstreamKind === "rtls" ? "<b>rtls</b>" : "<b>relay</b>";
+    $("set-transport").textContent = upstreamKind === "rtls" ? "rtls (Chrome-TLS + HTTP/2 over Wisp)" : "/__fetch relay";
+    $("set-wisp").textContent = upstreamKind === "rtls" ? wispUrl : "(relay)";
+
+    frame = SWFree.createFrame($("view"), { transport: upstream, emulateServiceWorker: swemu });
+    frame.on("navigate", (url) => { bar.value = url; status.textContent = upstreamKind; welcome.classList.add("hidden"); });
+    status.textContent = upstreamKind;
   })();
 </script>
 </body>
