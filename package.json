@@ -29,7 +29,8 @@
   "dependencies": {
     "@mercuryworkshop/wisp-js": "^0.5.4",
     "acorn": "^8.19.2",
-    "acorn-walk": "^8.3.5"
+    "acorn-walk": "^8.3.5",
+    "css-tree": "^3.2.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

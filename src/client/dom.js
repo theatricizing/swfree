@@ -1,3 +1,5 @@
+import { forEachCssUrl, replaceCssUrls } from "../rewrite/css-urls.js";
+
 function ctype(headers, fallback) {
   for (const [k, v] of headers || []) if (String(k).toLowerCase() === "content-type") return v;
   return fallback;
@@ -121,11 +123,13 @@ export function installDom(core) {
       cssText = cssText.replace(/@font-face\s*\{([^}]*)\}/gi, (block, body) => (deferFontFace(body, baseUrl) ? "" : block));
     }
     const imports = new Set();
-    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (skip.test(u) ? 0 : imports.add(relTo(u, baseUrl)), m));
     const absSet = new Set();
-    const collect = (u) => { if (!skip.test(u)) absSet.add(relTo(u, baseUrl)); };
-    cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => (collect(u), m));
-    if (!fast) cssText.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => (collect(u), m));
+    forEachCssUrl(cssText, (raw, kind) => {
+      if (skip.test(raw)) return;
+      const abs = relTo(raw, baseUrl);
+      if (kind === "import") { imports.add(abs); absSet.add(abs); }
+      else if (!fast) absSet.add(abs);
+    });
     const map = {};
     await Promise.all([...absSet].map(async (abs) => {
       try {
@@ -140,18 +144,12 @@ export function installDom(core) {
         map[abs] = makeBlobUrl([bytes], type);
       } catch { map[abs] = null; }
     }));
-    let out = cssText.replace(/@import\s+(?:url\(\s*)?(['"]?)([^'")]+)\1\s*\)?/gi, (m, q, u) => {
-      if (skip.test(u)) return m;
-      const b = map[relTo(u, baseUrl)];
-      return b ? "@import url(" + b + ")" : m;
+    return replaceCssUrls(cssText, (raw, kind) => {
+      if (skip.test(raw)) return null;
+      if (kind === "url" && fast) return "data:,";
+      const b = map[relTo(raw, baseUrl)];
+      return b || null;
     });
-    out = out.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (m, q, u) => {
-      if (skip.test(u)) return m;
-      if (fast) return 'url("data:,")';
-      const b = map[relTo(u, baseUrl)];
-      return b ? "url(" + b + ")" : m;
-    });
-    return out;
   }
 
   function blobFor(abs, asCss, asJs, onSwap) {
