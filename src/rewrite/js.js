@@ -1,6 +1,6 @@
 import { Parser } from "acorn";
 
-const NS = "$sf";
+const NS = "__$swf";
 
 const IDENT_MAP = {
   location: NS + ".location",
@@ -104,19 +104,32 @@ function scanLexical(body, out) {
 }
 
 export function rewriteJs(code, opts = {}) {
-  if (!code || typeof code !== "string") return code;
+  if (code == null) return code;
+  if (typeof code !== "string") {
+    if (typeof code === "object") code = String(code);
+    else return code;
+  }
+  if (!code) return code;
   const ast = tryParse(code);
   if (!ast) return code;
 
   const edits = [];
   const covered = [];
   const scopes = [];
-  const patternProps = new WeakSet();
+  let thisDepth = 0;
+  let chainDepth = 0;
+  const baseUrl = (opts && opts.baseUrl) ? String(opts.baseUrl) : "";
+  const isEsModule = Boolean(opts && opts.module) || ast.body.some((n) =>
+    n.type === "ImportDeclaration" ||
+    n.type === "ExportNamedDeclaration" ||
+    n.type === "ExportDefaultDeclaration" ||
+    n.type === "ExportAllDeclaration"
+  );
 
   const declared = (name) => scopes.some((s) => s.has(name));
-  const addEdit = (start, end, text) => {
+  const addEdit = (start, end, text, prio = 1) => {
     for (const c of covered) if (start >= c[0] && end <= c[1]) return;
-    edits.push([start, end, text]);
+    edits.push([start, end, text, prio]);
   };
   const cover = (start, end) => covered.push([start, end]);
 
@@ -124,14 +137,33 @@ export function rewriteJs(code, opts = {}) {
     const s = new Set();
     for (const p of node.params || []) patternNames(p, s);
     if (node.id) s.add(node.id.name);
-    if (node.body && node.body.type === "BlockStatement") scanVarsAndFns(node.body, s);
-    else if (node.body) scanVarsAndFns(node.body, s);
+    if (node.body && node.body.type === "BlockStatement") {
+      scanVarsAndFns(node.body, s);
+      scanLexical(node.body.body, s);
+    } else if (node.body) scanVarsAndFns(node.body, s);
     scopes.push(s);
   }
 
   function visit(node, parent, key) {
     if (!node || typeof node.type !== "string") return;
     let pushed = 0;
+    let pushedThis = 0;
+    let pushedChain = 0;
+
+    if (node.type === "ChainExpression") {
+      chainDepth++;
+      pushedChain = 1;
+    }
+
+    if (
+      node.type === "FunctionDeclaration" ||
+      node.type === "FunctionExpression" ||
+      node.type === "PropertyDefinition" ||
+      node.type === "StaticBlock"
+    ) {
+      thisDepth++;
+      pushedThis = 1;
+    }
 
     if (node.type === "Program") {
       const s = new Set();
@@ -144,20 +176,21 @@ export function rewriteJs(code, opts = {}) {
       const s = new Set();
       scanLexical(node.body, s);
       scopes.push(s); pushed++;
+    } else if (node.type === "ForStatement" || node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      const decl = node.type === "ForStatement" ? node.init : node.left;
+      if (decl && decl.type === "VariableDeclaration" && (decl.kind === "let" || decl.kind === "const")) {
+        const s = new Set();
+        for (const d of decl.declarations) patternNames(d.id, s);
+        scopes.push(s); pushed++;
+      }
+    } else if (node.type === "SwitchStatement") {
+      const s = new Set();
+      for (const c of node.cases || []) scanLexical(c.consequent, s);
+      if (s.size) { scopes.push(s); pushed++; }
     } else if (node.type === "CatchClause" && node.param) {
       const s = new Set();
       patternNames(node.param, s);
       scopes.push(s); pushed++;
-    } else if (node.type === "ForStatement" || node.type === "ForInStatement" || node.type === "ForOfStatement") {
-      const s = new Set();
-      scanLexical([node.type === "ForStatement" ? node.init : node.left], s);
-      scopes.push(s); pushed++;
-    } else if (node.type === "SwitchStatement") {
-      const s = new Set();
-      for (const c of node.cases) scanLexical(c.consequent, s);
-      scopes.push(s); pushed++;
-    } else if (node.type === "ObjectPattern") {
-      for (const p of node.properties) patternProps.add(p);
     }
 
     handle(node, parent, key);
@@ -170,6 +203,8 @@ export function rewriteJs(code, opts = {}) {
     }
 
     while (pushed-- > 0) scopes.pop();
+    if (pushedThis) thisDepth--;
+    if (pushedChain) chainDepth--;
   }
 
   function memberName(m) {
@@ -177,26 +212,96 @@ export function rewriteJs(code, opts = {}) {
     return m.property.type === "Identifier" ? m.property.name : null;
   }
 
+  function isAssignTarget(node, parent, key) {
+    if (!parent) return false;
+    if (parent.type === "AssignmentExpression" && key === "left") return true;
+    if (parent.type === "UpdateExpression" && key === "argument") return true;
+    if ((parent.type === "ForInStatement" || parent.type === "ForOfStatement") && key === "left") return true;
+    if (parent.type === "ArrayPattern" || parent.type === "ObjectPattern" || parent.type === "RestElement") return true;
+    if (parent.type === "AssignmentPattern" && key === "left") return true;
+    if (parent.type === "UnaryExpression" && parent.operator === "delete") return true;
+    return false;
+  }
+
   function handle(node, parent, key) {
+    if (node.type === "ThisExpression" && !isEsModule && thisDepth === 0) {
+      addEdit(node.start, node.end, NS + ".window");
+      return;
+    }
+
+    if (node.type === "MetaProperty" && node.meta && node.meta.name === "import" && node.property && node.property.name === "meta" && baseUrl) {
+      addEdit(node.start, node.end, NS + ".meta(" + JSON.stringify(baseUrl) + ")");
+      cover(node.start, node.end);
+      return;
+    }
+
     if (node.type === "MemberExpression") {
       const obj = node.object;
       const prop = memberName(node);
-      if (prop === "location" && obj.type === "Identifier" && ["window", "self", "globalThis", "document", "top", "parent"].includes(obj.name) && !declared(obj.name)) {
-        addEdit(node.start, node.end, NS + ".location");
+      if (prop === "location") {
+        if (obj.type === "Identifier" && ["window", "self", "globalThis", "document", "top", "parent"].includes(obj.name) && !declared(obj.name)) {
+          addEdit(node.start, node.end, NS + ".location");
+          cover(node.start, node.end);
+          return;
+        }
+        if (obj.type === "MemberExpression" && memberName(obj) === "document") {
+          const root = obj.object;
+          if (
+            (root.type === "ThisExpression" && !isEsModule && thisDepth === 0) ||
+            (root.type === "Identifier" && ["window", "self", "globalThis", "top", "parent"].includes(root.name) && !declared(root.name))
+          ) {
+            addEdit(node.start, node.end, NS + ".location");
+            cover(node.start, node.end);
+            return;
+          }
+        }
+        if (obj.type !== "Super" && !node.optional && chainDepth === 0) {
+          const wantCh = node.computed ? "[" : ".";
+          let opIdx = node.property.start - 1;
+          while (opIdx >= node.start && /\s/.test(code[opIdx])) opIdx--;
+          if (opIdx >= node.start && code[opIdx] === wantCh) {
+            if (parent && parent.type === "AssignmentExpression" && key === "left" && parent.operator === "=") {
+              let eqIdx = node.end;
+              while (eqIdx < parent.end && /\s/.test(code[eqIdx])) eqIdx++;
+              if (eqIdx < parent.end && code[eqIdx] === "=" && code[eqIdx + 1] !== "=") {
+                addEdit(parent.start, parent.start, NS + ".setLoc(", -1);
+                addEdit(opIdx, eqIdx + 1, ", (", 1);
+                addEdit(parent.end, parent.end, "))", 3);
+                return;
+              }
+            }
+            const isCallCallee = parent && (
+              ((parent.type === "CallExpression" || parent.type === "NewExpression") && key === "callee") ||
+              (parent.type === "TaggedTemplateExpression" && key === "tag")
+            );
+            if (!isCallCallee && !isAssignTarget(node, parent, key)) {
+              addEdit(node.start, node.start, NS + ".loc(", 0);
+              addEdit(opIdx, node.end, ")", 2);
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    if (node.type === "ImportExpression") {
+      addEdit(node.start, node.start + 6, baseUrl ? (NS + ".importFrom(" + JSON.stringify(baseUrl) + ")") : (NS + ".import"));
+      return;
+    }
+
+    if (node.type === "Property" && node.shorthand && node.kind === "init" && parent && parent.type === "ObjectExpression" && node.value && node.value.type === "Identifier") {
+      const name = node.value.name;
+      if (Object.prototype.hasOwnProperty.call(IDENT_MAP, name) && !declared(name)) {
+        addEdit(node.start, node.end, name + ": " + IDENT_MAP[name]);
         cover(node.start, node.end);
         return;
       }
     }
 
-    if (node.type === "ImportExpression") {
-      addEdit(node.start, node.start + 6, NS + ".import");
-      return;
-    }
-
     if (node.type === "CallExpression" && node.callee.type === "Identifier" && node.callee.name === "eval" && !declared("eval") && node.arguments.length) {
       const a0 = node.arguments[0];
-      addEdit(a0.start, a0.start, NS + ".js(");
-      addEdit(a0.end, a0.end, ")");
+      addEdit(a0.start, a0.start, NS + ".js(", 0);
+      addEdit(a0.end, a0.end, ")", 2);
       return;
     }
 
@@ -213,10 +318,6 @@ export function rewriteJs(code, opts = {}) {
       const name = node.name;
       if (!Object.prototype.hasOwnProperty.call(IDENT_MAP, name)) return;
       if (declared(name)) return;
-      if (parent && parent.type === "Property" && parent.shorthand) {
-        if (key === "value" && !patternProps.has(parent)) addEdit(node.start, node.end, name + ": " + IDENT_MAP[name]);
-        return;
-      }
       if (!isReference(node, parent, key)) return;
       addEdit(node.start, node.end, IDENT_MAP[name]);
     }
@@ -230,6 +331,7 @@ export function rewriteJs(code, opts = {}) {
         return true;
       case "Property":
         if (key === "key" && !parent.computed) return false;
+        if (key === "value" && parent.shorthand) return false;
         return true;
       case "MethodDefinition":
       case "PropertyDefinition":
@@ -260,7 +362,7 @@ export function rewriteJs(code, opts = {}) {
   visit(ast, null, null);
 
   if (!edits.length) return code;
-  edits.sort((a, b) => b[0] - a[0]);
+  edits.sort((a, b) => (b[0] - a[0]) || (b[1] - a[1]) || (b[3] - a[3]));
   let out = code;
   let lastStart = Infinity;
   for (const [start, end, text] of edits) {

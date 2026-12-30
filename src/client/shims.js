@@ -5,6 +5,18 @@ export function installShims(core) {
   const lbl = (fn, name) => (core.native && core.native.label ? core.native.label(fn, name) : fn);
   const isHidden = (p) => typeof p === "string" && core.native && core.native.isHidden && core.native.isHidden(p);
 
+  const nativeFns = new WeakSet();
+  try {
+    for (let o = win; o && o !== Object.prototype; o = Object.getPrototypeOf(o)) {
+      for (const k of Reflect.ownKeys(o)) {
+        try {
+          const d = Object.getOwnPropertyDescriptor(o, k);
+          if (d && typeof d.value === "function") nativeFns.add(d.value);
+        } catch {}
+      }
+    }
+  } catch {}
+
   const LOCATION_KEYS = ["href", "protocol", "host", "hostname", "port", "pathname", "search", "hash", "origin"];
 
   function makeLocation() {
@@ -25,7 +37,7 @@ export function installShims(core) {
     }
     loc.assign = lbl(function assign(u) { return core.navigate(core.resolve(String(u))); }, "assign");
     loc.replace = lbl(function replace(u) { return core.navigate(core.resolve(String(u)), { replace: true }); }, "replace");
-    loc.reload = lbl(function reload() { return core.navigate(core.currentUrl(), { replace: true }); }, "reload");
+    loc.reload = lbl(function reload() { return core.navigate(core.currentUrl(), { replace: true, reload: true }); }, "reload");
     loc.toString = lbl(function toString() { return read().href; }, "toString");
     loc[Symbol.toPrimitive] = () => read().href;
     loc.valueOf = lbl(function valueOf() { return read().href; }, "valueOf");
@@ -45,13 +57,14 @@ export function installShims(core) {
     get frames() { return sf.window; },
     postMessage: (...a) => sf.postMessage(...a),
     fetch: (...a) => sf.fetch(...a),
+    get Request() { return sf.Request; },
     XMLHttpRequest: null,
     WebSocket: null,
     EventSource: null,
     Worker: null,
     SharedWorker: null,
     open: (u, ...rest) => core.openWindow(u, ...rest),
-    get document() { return sf.document || win.document; },
+    get document() { return win.document; },
     get history() { return sf.history; },
     get localStorage() { return sf.localStorage; },
     get sessionStorage() { return sf.sessionStorage; },
@@ -61,7 +74,7 @@ export function installShims(core) {
   function memberGetter(target) {
     const cache = new WeakMap();
     return (r) => {
-      if (typeof r === "function" && r.prototype === undefined) {
+      if (typeof r === "function" && nativeFns.has(r) && r.prototype === undefined) {
         let b = cache.get(r);
         if (!b) { b = r.bind(target); cache.set(r, b); }
         return b;
@@ -101,35 +114,14 @@ export function installShims(core) {
     },
   });
 
-  const docTraps = {
-    get location() { return location; },
-    set location(v) { core.navigate(String(v)); },
-    get URL() { return core.currentUrl(); },
-    get documentURI() { return core.currentUrl(); },
-    get referrer() { return core.referrer(); },
-    get domain() { try { return new URL(core.currentUrl()).hostname; } catch { return ""; } },
-    set domain(_v) {},
-    get cookie() { return core.getCookie(); },
-    set cookie(v) { core.setCookie(String(v)); },
-    get baseURI() { return core.baseUrl(); },
-  };
-
-  const docMember = memberGetter(win.document);
-  const documentProxy = new Proxy(win.document, {
-    get(t, p) {
-      if (p in docTraps) return docTraps[p];
-      return docMember(t[p]);
-    },
-    set(t, p, v) {
-      if (p in docTraps) { docTraps[p] = v; return true; }
-      t[p] = v;
-      return true;
-    },
+  Object.defineProperty(sf, "location", {
+    configurable: true,
+    enumerable: true,
+    get() { return location; },
+    set(v) { core.navigate(String(v)); },
   });
-
-  sf.location = location;
   sf.window = windowProxy;
-  sf.document = documentProxy;
+  sf.document = win.document;
   const forceStar = (fn, thisArg, message, targetOrigin, transfer) => {
     if (targetOrigin && typeof targetOrigin === "object" && !Array.isArray(targetOrigin)) {
       const opts = {};
@@ -166,7 +158,7 @@ export function installShims(core) {
         const par = cur.parent;
         if (!par || par === cur) break;
         let isProxied = false;
-        try { isProxied = !!par.$sf; } catch { isProxied = false; }
+        try { isProxied = !!(par.__$swf || par.$sf); } catch { isProxied = false; }
         if (!isProxied) break;
         topReal = par; cur = par;
       }
@@ -205,6 +197,9 @@ export function installShims(core) {
             try {
               const real = realGet.call(this);
               if (real === win.location.origin || real === "null") {
+                try {
+                  if (this.source && this.source.__$swf && this.source.__$swf.location) return this.source.__$swf.location.origin;
+                } catch {}
                 try { return new win.URL(core.currentUrl()).origin; } catch { return real; }
               }
               return real;
@@ -224,7 +219,11 @@ export function installShims(core) {
   function dispatchMsg(e) {
     const d = e.data;
     if (d && (d.__swf || d.__swfw)) return;
-    const po = proxOrigin();
+    let senderOrigin = null;
+    try {
+      if (e.source && e.source.__$swf && e.source.__$swf.location) senderOrigin = e.source.__$swf.location.origin;
+    } catch {}
+    const po = senderOrigin || proxOrigin();
     let ev = e;
     if (po && e.origin !== po) {
       try { ev = new win.MessageEvent("message", { data: d, origin: po, source: e.source, ports: e.ports, lastEventId: e.lastEventId }); }
@@ -274,23 +273,67 @@ export function installShims(core) {
     if (core.storage.indexedDB) sf.indexedDB = core.storage.indexedDB;
   }
 
-  sf.js = function (code) { return core.rewrite(code); };
+  function toCodeString(v) {
+    if (typeof v === "string") return v;
+    if (v && typeof v === "object" && win.trustedTypes && typeof win.trustedTypes.isScript === "function" && win.trustedTypes.isScript(v)) {
+      return String(v);
+    }
+    return null;
+  }
+
+  sf.js = function (code) {
+    const s = toCodeString(code);
+    return s !== null ? core.rewrite(s) : code;
+  };
   sf.eval = lbl(function (code) {
-    if (typeof code !== "string") return code;
-    return win.eval(core.rewrite(code));
+    const s = toCodeString(code);
+    if (s === null) return code;
+    return win.eval(core.rewrite(s));
   }, "eval");
   const RealFunction = win.Function;
   sf.Function = lbl(function Function(...args) {
     if (args.length) {
-      const body = args[args.length - 1];
-      if (typeof body === "string") args[args.length - 1] = core.rewrite(body);
+      const s = toCodeString(args[args.length - 1]);
+      if (s !== null) args[args.length - 1] = core.rewrite(s);
     }
     return RealFunction.apply(this, args);
   }, "Function");
   sf.Function.prototype = RealFunction.prototype;
 
+  sf.loc = function (o) {
+    if (o === win || o === win.document || o === windowProxy) return location;
+    if (o && typeof o === "object") {
+      try {
+        if (o.__$swf && o.__$swf.location) return o.__$swf.location;
+        if (o.defaultView && o.defaultView.__$swf && o.defaultView.__$swf.location) return o.defaultView.__$swf.location;
+      } catch {}
+    }
+    return o.location;
+  };
+  sf.setLoc = function (o, v) {
+    if (o === win || o === win.document || o === windowProxy) {
+      core.navigate(String(v));
+      return v;
+    }
+    if (o && typeof o === "object") {
+      try {
+        const childSf = o.__$swf || (o.defaultView && o.defaultView.__$swf);
+        if (childSf && childSf.location) { childSf.location.href = String(v); return v; }
+      } catch {}
+    }
+    return (o.location = v);
+  };
+  sf.meta = function (u) {
+    return {
+      url: u,
+      resolve(spec) { try { return new win.URL(spec, u).href; } catch { return String(spec); } },
+    };
+  };
   sf.import = function (spec) {
     return core.importModule(spec);
+  };
+  sf.importFrom = function (base) {
+    return function (spec) { return core.importModule(spec, base); };
   };
 
   return sf;

@@ -12,10 +12,31 @@ const URL_ATTRS = {
 const AUTOLOAD = new Set(["img", "script", "link", "source", "video", "audio", "iframe", "embed", "track", "object", "image", "use", "input"]);
 const STRIP = ["integrity", "nonce", "crossorigin"];
 
+function parseMetaRefresh(content, core) {
+  const s = String(content || "").trim();
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(?:[;,]\s*(?:url\s*=\s*)?([\s\S]*))?$/i);
+  if (!m) return null;
+  const sec = Number(m[1]);
+  if (!Number.isFinite(sec) || sec < 0) return null;
+  let rawUrl = (m[2] || "").trim();
+  if ((rawUrl.startsWith('"') && rawUrl.endsWith('"')) || (rawUrl.startsWith("'") && rawUrl.endsWith("'"))) {
+    rawUrl = rawUrl.slice(1, -1).trim();
+  }
+  const url = rawUrl ? core.resolve(rawUrl) : null;
+  if (url && !/^https?:/i.test(url)) return null;
+  return { delayMs: Math.round(sec * 1000), url };
+}
+
 export function rewriteHtmlDoc(html, core) {
   const doc = new core.realWindow.DOMParser().parseFromString(html, "text/html");
   const scripts = [];
   const importmap = {};
+  let metaRefresh = null;
+  let sidSeq = 0;
+
+  for (const ns of doc.querySelectorAll("noscript")) {
+    if (ns.firstElementChild) ns.textContent = ns.innerHTML;
+  }
 
   const base = doc.querySelector("base[href]");
   if (base) core.setDocBase(base.getAttribute("href"));
@@ -27,11 +48,17 @@ export function rewriteHtmlDoc(html, core) {
     for (const s of STRIP) if (el.hasAttribute(s)) el.removeAttribute(s);
 
     if (tag === "meta") {
-      const he = (el.getAttribute("http-equiv") || "").toLowerCase();
+      const he = (el.getAttribute("http-equiv") || "").toLowerCase().trim();
       if (he === "content-security-policy" || he === "content-security-policy-report-only" || he === "x-frame-options") { el.remove(); continue; }
+      if (he === "refresh") {
+        if (!metaRefresh) metaRefresh = parseMetaRefresh(el.getAttribute("content") || "", core);
+        el.removeAttribute("http-equiv");
+        el.removeAttribute("content");
+        continue;
+      }
     }
     if (tag === "base") { el.remove(); continue; }
-    if (tag === "noscript") { el.remove(); continue; }
+    if (tag === "noscript") continue;
 
     for (const attr in URL_ATTRS) {
       if (!URL_ATTRS[attr].includes(tag)) continue;
@@ -40,7 +67,7 @@ export function rewriteHtmlDoc(html, core) {
       if (!raw || /^(data:|blob:|javascript:|mailto:|tel:|#)/i.test(raw)) continue;
       const abs = core.resolve(raw);
       el.setAttribute("data-swf-" + attr.replace(":", "-"), abs);
-      if (tag === "a" || tag === "area") { el.setAttribute("data-swf-href", abs); el.setAttribute(attr, "javascript:void(0)"); continue; }
+      if (tag === "a" || tag === "area") { el.setAttribute("data-swf-raw-href", raw); el.setAttribute("data-swf-href", abs); el.setAttribute(attr, "javascript:void(0)"); continue; }
       if (tag === "form") { el.setAttribute("data-swf-action", abs); el.removeAttribute(attr); continue; }
       if (AUTOLOAD.has(tag)) el.removeAttribute(attr);
     }
@@ -68,13 +95,19 @@ export function rewriteHtmlDoc(html, core) {
       }
       const runnable = type === "" || type === "text/javascript" || type === "application/javascript" || type === "module" || type === "text/ecmascript";
       if (runnable) {
+        const sid = "s" + (++sidSeq);
         scripts.push({
+          sid,
           external: el.hasAttribute("data-swf-src"),
           src: el.getAttribute("data-swf-src") || null,
           text: el.textContent || "",
           module: type === "module",
+          async: el.hasAttribute("async"),
+          defer: el.hasAttribute("defer"),
         });
         el.textContent = "";
+        el.removeAttribute("data-swf-src");
+        el.setAttribute("data-swf-sid", sid);
         el.setAttribute("data-swf-neutralized", "1");
       }
     }
@@ -88,5 +121,5 @@ export function rewriteHtmlDoc(html, core) {
     head.insertBefore(st, head.firstChild);
   }
 
-  return { doc, scripts, importmap };
+  return { doc, scripts, importmap, metaRefresh };
 }
