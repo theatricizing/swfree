@@ -4,7 +4,7 @@ const SW_PRELUDE = `(function(){
   function relay(url,opts){return new Promise(function(res,rej){var id=++__id;__cbs[id]=function(m){m.error?rej(new Error(m.error)):res(m);};self.postMessage({__sw:1,kind:"net-request",id:id,url:url,opts:opts||{}});});}
   function __idbpfx(){try{return "swf:idb:"+new URL(__base).origin+":";}catch(e){return "swf:idb:null:";}}
   var __realidb=self.indexedDB, __nsidb=__realidb?{open:function(n,v){return v===undefined?__realidb.open(__idbpfx()+n):__realidb.open(__idbpfx()+n,v);},deleteDatabase:function(n){return __realidb.deleteDatabase(__idbpfx()+n);},cmp:function(a,b){return __realidb.cmp(a,b);},databases:__realidb.databases?function(){var p=__idbpfx();return __realidb.databases().then(function(l){return (l||[]).filter(function(d){return d.name&&d.name.indexOf(p)===0;}).map(function(d){return {name:d.name.slice(p.length),version:d.version};});});}:undefined}:__realidb;
-  self.__$swf={resolve:resolve,indexedDB:__nsidb,window:self,location:{href:__base,toString:function(){return __base;}},loc:function(o){return o===self?self.__$swf.location:o.location;},setLoc:function(o,v){return o===self?v:(o.location=v);}};
+  self.__$swf={resolve:resolve,indexedDB:__nsidb,window:self,location:{href:__base,toString:function(){return __base;}},loc:function(o){return o===self?self.__$swf.location:o.location;},setLoc:function(o,v){return o===self?v:(o.location=v);},pick:function(o){if(o===self){try{return new self.Proxy(o,{get:function(t,k){return k==="location"?self.__$swf.location:self.Reflect.get(t,k,t);}});}catch(e){return o;}}return o;}};
 
   function hArr(h){var a=[];try{h.forEach(function(v,k){a.push([k,v]);});}catch(e){}return a;}
   function keyOf(req){return (typeof req==="string"?resolve(req):(req&&req.url)||String(req));}

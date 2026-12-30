@@ -323,6 +323,16 @@ export function installShims(core) {
     }
     return (o.location = v);
   };
+  sf.pick = function (o) {
+    if (o === win || o === win.document || o === windowProxy) {
+      try {
+        return new win.Proxy(o, {
+          get(t, k) { return k === "location" ? location : win.Reflect.get(t, k, t); },
+        });
+      } catch { return o; }
+    }
+    return o;
+  };
   sf.meta = function (u) {
     return {
       url: u,

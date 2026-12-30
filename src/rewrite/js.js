@@ -224,6 +224,23 @@ export function rewriteJs(code, opts = {}) {
   }
 
   function handle(node, parent, key) {
+    if (node.type === "ObjectPattern" && parent) {
+      let src = null;
+      if (parent.type === "VariableDeclarator" && key === "id") src = parent.init;
+      else if (parent.type === "AssignmentExpression" && key === "left") src = parent.right;
+      if (src) {
+        for (const p of node.properties) {
+          if (p.type === "Property" && !p.computed && p.key &&
+              ((p.key.type === "Identifier" && p.key.name === "location") ||
+               (p.key.type === "Literal" && p.key.value === "location"))) {
+            addEdit(src.start, src.start, NS + ".pick(", 0);
+            addEdit(src.end, src.end, ")", 2);
+            break;
+          }
+        }
+      }
+    }
+
     if (node.type === "ThisExpression" && !isEsModule && thisDepth === 0) {
       addEdit(node.start, node.end, NS + ".window");
       return;

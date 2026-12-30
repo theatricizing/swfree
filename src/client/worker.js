@@ -33,6 +33,7 @@ const WORKER_PRELUDE = `(function(){
     Request:(function(){var R=self.Request;if(!R)return R;return function(input,init){if(input instanceof R)return new R(input,init);var ref=String((input&&typeof input==="object"&&"url" in input)?input.url:input);return new R(/^(blob:|data:)/i.test(ref)?ref:self.__$swf.resolve(ref),init);};})(),
     loc:function(o){return o===self?self.__$swf.location:o.location;},
     setLoc:function(o,v){return o===self?v:(o.location=v);},
+    pick:function(o){if(o===self){try{return new self.Proxy(o,{get:function(t,k){return k==="location"?self.__$swf.location:self.Reflect.get(t,k,t);}});}catch(e){return o;}}return o;},
     meta:function(u){return {url:u,resolve:function(s){try{return new URL(s,u).href;}catch(e){return String(s);}}};},
     importFrom:function(b){return function(s){try{return import(new URL(s,b).href);}catch(e){return import(s);}};},
     parent:self, top:self, "import":function(s){return import(self.__$swf.resolve(s));}
