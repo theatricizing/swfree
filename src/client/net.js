@@ -187,3 +187,15 @@ export function makeEventSource(core) {
     close() { this.readyState = 2; }
   };
 }
+
+export function makeRequest(core) {
+  const Real = core.realWindow.Request;
+  if (!Real) return null;
+  return class Request extends Real {
+    constructor(input, init) {
+      if (input instanceof Real) { super(input, init); return; }
+      const ref = input && typeof input === "object" && "url" in input ? String(input.url) : String(input);
+      super(core.resolve(ref), init);
+    }
+  };
+}

@@ -1,6 +1,6 @@
 import { installShims } from "./client/shims.js";
 import { makeBridge } from "./client/bridge.js";
-import { makeFetch, makeXHR, makeWebSocket, makeEventSource } from "./client/net.js";
+import { makeFetch, makeXHR, makeWebSocket, makeEventSource, makeRequest } from "./client/net.js";
 import { installDom } from "./client/dom.js";
 import { makeWorker, makeImportScripts } from "./client/worker.js";
 import { installSwEmu } from "./client/swemu.js";
@@ -291,6 +291,7 @@ export function boot() {
   core.makeEventSource = () => makeEventSource(core);
   core.makeWorker = (shared) => makeWorker(core, shared);
   core.makeImportScripts = () => makeImportScripts(core);
+  core.makeRequest = () => makeRequest(core);
   core.fetch = makeFetch(core);
 
   const moduleBlobs = new Map();
@@ -554,6 +555,7 @@ export function boot() {
     win.EventSource = core.sf.EventSource;
     win.Worker = core.sf.Worker;
     if (core.sf.SharedWorker) win.SharedWorker = core.sf.SharedWorker;
+    if (core.sf.Request) win.Request = core.sf.Request;
   } catch {}
 
   try {

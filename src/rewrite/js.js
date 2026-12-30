@@ -19,6 +19,7 @@ const IDENT_MAP = {
   WebSocket: NS + ".WebSocket",
   EventSource: NS + ".EventSource",
   fetch: NS + ".fetch",
+  Request: NS + ".Request",
   XMLHttpRequest: NS + ".XMLHttpRequest",
   localStorage: NS + ".localStorage",
   sessionStorage: NS + ".sessionStorage",

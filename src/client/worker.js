@@ -30,6 +30,7 @@ const WORKER_PRELUDE = `(function(){
     js:function(c){return c;}, eval:function(c){return (0,eval)(c);}, Function:self.Function,
     postMessage:self.postMessage.bind(self), Worker:self.Worker, SharedWorker:self.SharedWorker,
     WebSocket:self.WebSocket, EventSource:self.EventSource, XMLHttpRequest:self.XMLHttpRequest,
+    Request:(function(){var R=self.Request;if(!R)return R;return function(input,init){if(input instanceof R)return new R(input,init);var ref=(input&&typeof input==="object"&&"url" in input)?input.url:input;return new R(self.$sf.resolve(String(ref)),init);};})(),
     parent:self, top:self, "import":function(s){return import(self.$sf.resolve(s));}
   };
 })();`;

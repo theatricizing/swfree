@@ -130,13 +130,23 @@ export function installShims(core) {
   sf.location = location;
   sf.window = windowProxy;
   sf.document = documentProxy;
+  const forceStar = (fn, thisArg, message, targetOrigin, transfer) => {
+    if (targetOrigin && typeof targetOrigin === "object" && !Array.isArray(targetOrigin)) {
+      const opts = {};
+      for (const k in targetOrigin) { try { opts[k] = targetOrigin[k]; } catch {} }
+      opts.targetOrigin = "*";
+      return fn.call(thisArg, message, opts);
+    }
+    return fn.call(thisArg, message, "*", transfer);
+  };
+  core.forceStar = forceStar;
   const forceStarPM = (realWin) => {
     if (!realWin || (typeof realWin !== "object" && typeof realWin !== "function")) return realWin;
     return new Proxy(realWin, {
       get(t, k) {
         if (k === "postMessage") {
           return lbl(function postMessage(message, targetOrigin, transfer) {
-            try { return t.postMessage(message, "*", transfer); }
+            try { return forceStar(t.postMessage, t, message, targetOrigin, transfer); }
             catch { try { return t.postMessage(message, targetOrigin, transfer); } catch {} }
           }, "postMessage");
         }
@@ -150,15 +160,61 @@ export function installShims(core) {
 
   if (core.nested) {
     sf.parent = forceStarPM(win.parent);
-    sf.top = forceStarPM(win.top);
+    let topReal = win.parent, cur = win;
+    try {
+      for (let i = 0; i < 50; i++) {
+        const par = cur.parent;
+        if (!par || par === cur) break;
+        let isProxied = false;
+        try { isProxied = !!par.$sf; } catch { isProxied = false; }
+        if (!isProxied) break;
+        topReal = par; cur = par;
+      }
+    } catch {}
+    sf.top = forceStarPM(topReal);
   } else {
     sf.top = windowProxy;
     sf.parent = windowProxy;
   }
 
   sf.postMessage = lbl(function postMessage(message, targetOrigin, transfer) {
-    return win.postMessage(message, "*", transfer);
+    return forceStar(win.postMessage, win, message, targetOrigin, transfer);
   }, "postMessage");
+
+  try {
+    const WP = win.Window && win.Window.prototype;
+    if (WP && !WP.__swfPM) {
+      const realPM = WP.postMessage;
+      WP.postMessage = lbl(function postMessage(message, targetOrigin, transfer) {
+        try { return forceStar(realPM, this, message, targetOrigin, transfer); }
+        catch { try { return realPM.call(this, message, targetOrigin, transfer); } catch {} }
+      }, "postMessage");
+      try { win.Object.defineProperty(WP, "__swfPM", { value: true, enumerable: false }); } catch {}
+    }
+  } catch {}
+
+  try {
+    const ME = win.MessageEvent && win.MessageEvent.prototype;
+    if (ME && !ME.__swfOrigin) {
+      const d = win.Object.getOwnPropertyDescriptor(ME, "origin");
+      if (d && d.get) {
+        const realGet = d.get;
+        win.Object.defineProperty(ME, "origin", {
+          configurable: true,
+          get() {
+            try {
+              const real = realGet.call(this);
+              if (real === win.location.origin || real === "null") {
+                try { return new win.URL(core.currentUrl()).origin; } catch { return real; }
+              }
+              return real;
+            } catch { return ""; }
+          },
+        });
+        try { win.Object.defineProperty(ME, "__swfOrigin", { value: true, enumerable: false }); } catch {}
+      }
+    }
+  } catch {}
 
   const realAEL = win.addEventListener.bind(win);
   const realREL = win.removeEventListener.bind(win);
@@ -207,6 +263,8 @@ export function installShims(core) {
   sf.SharedWorker = core.makeWorker(true);
   if (sf.SharedWorker) lbl(sf.SharedWorker, "SharedWorker");
   sf.importScripts = lbl(core.makeImportScripts(), "importScripts");
+  sf.Request = core.makeRequest();
+  if (sf.Request) lbl(sf.Request, "Request");
 
   sf.history = core.makeHistory();
 
