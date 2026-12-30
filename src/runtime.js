@@ -9,6 +9,7 @@ import { installNativeHide } from "./client/nativehide.js";
 import { rewriteJs, findModuleSources } from "./rewrite/js.js";
 import { rewriteCss } from "./rewrite/css.js";
 import { rewriteHtmlDoc } from "./rewrite/html.js";
+import { decodeHtml } from "./charset.js";
 
 function ctype(headers) {
   for (const [k, v] of headers || []) if (String(k).toLowerCase() === "content-type") return v;
@@ -28,6 +29,9 @@ export function boot() {
   const cookies = [];
   const historyStack = [];
   let historyIdx = -1;
+  let docBase = null;
+  let navSeq = 0;
+  let committedNav = 0;
 
   const core = { realWindow: win, sf: {}, nested: !!cfg.nested };
   const realAEL = win.addEventListener.bind(win);
@@ -103,7 +107,7 @@ export function boot() {
     if (existingIdx >= 0 && !fromHttp && cookies[existingIdx].httpOnly) return;
 
     if (expiresAt <= Date.now()) {
-      if (existingIdx >= 0) cookies.splice(existingIdx, 1);
+      if (existingIdx >= 0) { cookies.splice(existingIdx, 1); schedulePersist(); }
       return;
     }
 
@@ -232,6 +236,11 @@ export function boot() {
   core.bridge = bridge;
 
   core.currentUrl = () => currentUrlVal;
+  core.baseUrl = () => docBase || currentUrlVal;
+  core.setDocBase = (href) => {
+    if (docBase) return;
+    try { const u = new URL(href, currentUrlVal); if (/^https?:$/.test(u.protocol)) docBase = u.href; } catch {}
+  };
 
   core.storage = installStorage(core);
   try {
@@ -251,7 +260,7 @@ export function boot() {
   core.referrer = () => lastUrlVal;
   core.resolve = (ref, asWs) => {
     try {
-      const u = new URL(ref, currentUrlVal);
+      const u = new URL(ref, core.baseUrl());
       if (asWs) {
         if (u.protocol === "http:") u.protocol = "ws:";
         else if (u.protocol === "https:") u.protocol = "wss:";
@@ -275,15 +284,10 @@ export function boot() {
     return out;
   };
 
-  core.bodyToBuffer = async (b) => {
-    if (b == null) return null;
-    if (b instanceof ArrayBuffer) return b;
-    if (ArrayBuffer.isView(b)) return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
-    if (typeof b === "string") return new TextEncoder().encode(b).buffer;
-    if (b instanceof win.URLSearchParams) return new TextEncoder().encode(b.toString()).buffer;
-    if (typeof Blob !== "undefined" && b instanceof win.Blob) return await b.arrayBuffer();
-    if (b instanceof win.FormData) { const p = new win.URLSearchParams(); for (const [k, v] of b.entries()) p.append(k, typeof v === "string" ? v : ""); return new TextEncoder().encode(p.toString()).buffer; }
-    try { return new TextEncoder().encode(String(b)).buffer; } catch { return null; }
+  const RealResponse = win.Response;
+  core.encodeBody = async (b) => {
+    const r = new RealResponse(b);
+    return { type: r.headers.get("content-type"), buffer: await r.arrayBuffer() };
   };
 
   core.makeXHR = () => makeXHR(core);
@@ -311,7 +315,7 @@ export function boot() {
       }
       return null;
     }
-    try { return new URL(spec, base || currentUrlVal).href; } catch { return null; }
+    try { return new URL(spec, base || core.baseUrl()).href; } catch { return null; }
   }
   async function rewriteModuleImports(code, base, chain) {
     chain = chain || new Set();
@@ -345,7 +349,7 @@ export function boot() {
   core.moduleBlobFor = loadModuleBlob;
   core.rewriteModuleImports = rewriteModuleImports;
   core.importModule = async (spec) => {
-    const abs = resolveSpecifier(spec, currentUrlVal) || core.resolve(spec);
+    const abs = resolveSpecifier(spec) || core.resolve(spec);
     const url = await loadModuleBlob(abs);
     return win.import ? win.import(url) : import(url);
   };
@@ -381,7 +385,7 @@ export function boot() {
     const i = historyIdx + n;
     if (i < 0 || i >= historyStack.length) return;
     historyIdx = i;
-    render(historyStack[i], {});
+    render(historyStack[i], { back: true });
   };
 
   function notify() {
@@ -417,6 +421,7 @@ export function boot() {
       '<div class="url">' + htmlEsc(url) + '</div><div class="btns"><button id="swf-retry">Retry</button><button class="sec" id="swf-back">Go back</button></div>' +
       (raw && !status ? '<div class="detail">' + htmlEsc(raw.slice(0, 200)) + '</div>' : '') +
       '<div class="brand">swfree</div></div></body>';
+    docBase = null;
     try {
       if (core.dom) core.dom.resetFouc();
       win.document.documentElement.innerHTML = htmlDoc;
@@ -428,8 +433,11 @@ export function boot() {
   }
 
   async function render(url, opts) {
+    const nav = ++navSeq;
     const abs = opts.initial ? url : core.resolve(url);
     if (!abs || abs === "about:blank" || /^about:/i.test(abs)) {
+      committedNav = nav;
+      docBase = null;
       const blankUrl = abs || "about:blank";
       if (!opts.back) setUrl(blankUrl, opts.replace);
       else { currentUrlVal = blankUrl; if (historyIdx >= 0) historyStack[historyIdx] = blankUrl; }
@@ -449,10 +457,24 @@ export function boot() {
     }
     let headers = [];
     let body = null;
-    if (opts.method === "POST") { if (opts.contentType) headers.push(["content-type", opts.contentType]); if (opts.body != null) body = (await core.bodyToBuffer(opts.body)); }
+    if (opts.method === "POST") {
+      const encoded = opts.body != null ? await core.encodeBody(opts.body) : {};
+      if (encoded.type) headers.push(["content-type", encoded.type]);
+      body = encoded.buffer || null;
+    }
     let res;
     try { res = await bridge.request(abs, { method: opts.method || "GET", headers, body }); }
-    catch (e) { if (!opts.back) setUrl(abs, opts.replace); errorPage(abs, { message: String(e && e.message || e) }); notify(); return; }
+    catch (e) {
+      if (nav !== navSeq) return;
+      committedNav = nav;
+      if (!opts.back) setUrl(abs, opts.replace);
+      errorPage(abs, { message: String(e && e.message || e) });
+      notify();
+      return;
+    }
+    if (nav !== navSeq) return;
+    committedNav = nav;
+    docBase = null;
     const finalUrl = (res && res.url) || abs;
     if (!opts.back) setUrl(finalUrl, opts.replace);
     else { currentUrlVal = finalUrl; if (historyIdx >= 0) historyStack[historyIdx] = finalUrl; }
@@ -468,7 +490,7 @@ export function boot() {
       win.location.replace(b);
       return;
     }
-    const html = new TextDecoder().decode(bytes);
+    const html = decodeHtml(bytes, type);
     const { doc, scripts, importmap } = rewriteHtmlDoc(html, core);
     core.setImportMap(importmap);
     if (core.dom) core.dom.resetFouc();
@@ -476,7 +498,15 @@ export function boot() {
     win.document.replaceChild(newRoot, win.document.documentElement);
     core.processTree(win.document.documentElement);
     if (core.dom) { core.dom.holdScripts(); core.dom.revealWhenStyled(); }
-    for (const s of scripts) await runScript(s);
+    for (const s of scripts) {
+      if (s.module || !s.external || !s.src) continue;
+      s.fetched = bridge.request(s.src, { dest: "script" });
+      s.fetched.catch(() => {});
+    }
+    for (const s of scripts) {
+      await runScript(s);
+      if (committedNav !== nav) return;
+    }
     notify();
     win.document.dispatchEvent(new win.Event("DOMContentLoaded", { bubbles: true }));
     win.dispatchEvent(new win.Event("load"));
@@ -515,7 +545,7 @@ export function boot() {
         let url;
         if (s.external && s.src) url = await core.moduleBlobFor(core.resolve(s.src));
         else {
-          let src = await core.rewriteModuleImports(core.rewrite(s.text || ""), currentUrlVal);
+          let src = await core.rewriteModuleImports(core.rewrite(s.text || ""), core.baseUrl());
           url = win.URL.createObjectURL(new win.Blob([src], { type: "text/javascript" }));
         }
         await execModule(url);
@@ -523,7 +553,7 @@ export function boot() {
       }
       let src = s.text;
       if (s.external && s.src) {
-        const res = await bridge.request(s.src, { dest: "script" });
+        const res = await (s.fetched || bridge.request(s.src, { dest: "script" }));
         src = new TextDecoder().decode(new Uint8Array(res.body || new ArrayBuffer(0)));
       }
       const rewritten = core.rewrite(src);
@@ -582,7 +612,8 @@ export function boot() {
       set(v) { core.navigate(String(v)); },
     });
   } catch {}
-  for (const k of ["URL", "documentURI", "baseURI"]) {
+  try { win.Object.defineProperty(win.document, "baseURI", { configurable: true, get() { return core.baseUrl(); } }); } catch {}
+  for (const k of ["URL", "documentURI"]) {
     try { win.Object.defineProperty(win.document, k, { configurable: true, get() { return core.currentUrl(); } }); } catch {}
   }
 

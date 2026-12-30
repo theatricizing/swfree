@@ -39,7 +39,7 @@ async function relay(req, res, target) {
   if (!headers["user-agent"]) headers["user-agent"] = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
   try {
-    const upstream = await fetch(target, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "follow" });
+    const upstream = await fetch(target, { method, headers, body: method === "GET" || method === "HEAD" ? undefined : body, redirect: "manual" });
     const buf = Buffer.from(await upstream.arrayBuffer());
     const outHeaders = [];
     upstream.headers.forEach((v, k) => outHeaders.push([k, v]));
@@ -61,7 +61,9 @@ async function relay(req, res, target) {
 }
 
 async function serveStatic(req, res, pathname) {
-  let rel = decodeURIComponent(pathname);
+  let rel;
+  try { rel = decodeURIComponent(pathname); } catch { res.writeHead(400); res.end("bad path"); return; }
+  if (/(^|[\\/])\./.test(rel)) { res.writeHead(404); res.end("not found"); return; }
   if (rel === "/") rel = "/example/index.html";
   const full = normalize(join(ROOT, rel));
   if (!full.startsWith(ROOT)) { res.writeHead(403); res.end("forbidden"); return; }
@@ -76,7 +78,7 @@ async function serveStatic(req, res, pathname) {
   }
 }
 
-const httpServer = createServer(async (req, res) => {
+async function handle(req, res) {
   const u = new URL(req.url, "http://" + (req.headers.host || "localhost"));
   if (req.method === "OPTIONS") { cors(res); res.writeHead(204); res.end(); return; }
   if (u.pathname === "/__fetch") {
@@ -85,6 +87,13 @@ const httpServer = createServer(async (req, res) => {
     return relay(req, res, target);
   }
   return serveStatic(req, res, u.pathname);
+}
+
+const httpServer = createServer((req, res) => {
+  handle(req, res).catch(() => {
+    if (!res.headersSent) res.writeHead(400);
+    res.end();
+  });
 });
 
 httpServer.on("upgrade", (req, socket, head) => {
