@@ -1,7 +1,7 @@
 export function installNativeHide(core) {
   const win = core.realWindow;
   const faked = new WeakMap();
-  const HIDDEN = new Set(["$sf", "__swf", "__swfBoot", "__swfRuntimeSrc", "swfree"]);
+  const HIDDEN = new Set(["__$swf", "$sf", "__swf", "__swfBoot", "__swfRuntimeSrc", "swfree"]);
 
   function isWinLike(o) {
     const sf = core.sf;

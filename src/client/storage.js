@@ -46,11 +46,50 @@ export function installStorage(core) {
 
   const JAR_KEY = "__swf_cookiejar_v1";
 
+  function cookieKey(c) { return c.name + "\0" + c.domain + "\0" + c.path; }
+
+  function loadCookiesRaw() {
+    try {
+      const raw = realLS && realLS.getItem(JAR_KEY);
+      if (!raw) return { raw: "", list: [] };
+      const arr = JSON.parse(raw);
+      return { raw, list: Array.isArray(arr) ? arr : [] };
+    } catch { return { raw: "", list: [] }; }
+  }
+
   return {
     localStorage: namespaced(realLS, "ls"),
     sessionStorage: namespaced(realSS, "ss"),
     indexedDB: namespacedIDB(realIDB),
-    loadCookies() { try { const raw = realLS && realLS.getItem(JAR_KEY); if (!raw) return []; const arr = JSON.parse(raw); return Array.isArray(arr) ? arr : []; } catch { return []; } },
-    saveCookies(arr) { try { if (realLS) realLS.setItem(JAR_KEY, JSON.stringify(arr)); } catch {} },
+    loadCookies() { return loadCookiesRaw().list; },
+    cookieJarRaw() { try { return (realLS && realLS.getItem(JAR_KEY)) || ""; } catch { return ""; } },
+    saveCookies(arr, deletedKeys) {
+      try {
+        if (!realLS) return;
+        const now = Date.now();
+        const del = deletedKeys && deletedKeys.size ? deletedKeys : null;
+        const byKey = new Map();
+        for (const c of loadCookiesRaw().list) {
+          if (!c || !c.name) continue;
+          const exp = c.expiresAt == null ? Infinity : c.expiresAt;
+          if (exp <= now) continue;
+          const k = cookieKey(c);
+          if (del && del.has(k)) continue;
+          byKey.set(k, c);
+        }
+        for (const c of arr || []) {
+          if (!c || !c.name) continue;
+          const exp = c.expiresAt == null ? Infinity : c.expiresAt;
+          if (exp <= now) continue;
+          const k = cookieKey(c);
+          const prev = byKey.get(k);
+          const prevTs = prev ? (prev.updatedAt || prev.createdAt || 0) : -1;
+          const curTs = c.updatedAt || c.createdAt || 0;
+          if (!prev || curTs >= prevTs) byKey.set(k, c);
+        }
+        const merged = Array.from(byKey.values()).slice(-400);
+        realLS.setItem(JAR_KEY, JSON.stringify(merged));
+      } catch {}
+    },
   };
 }

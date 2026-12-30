@@ -1,15 +1,27 @@
 const DROP_RESPONSE_HEADERS = new Set([
-  "content-encoding", "content-length", "transfer-encoding", "connection",
+  "content-encoding", "transfer-encoding", "connection",
   "content-security-policy", "content-security-policy-report-only",
   "x-frame-options", "cross-origin-opener-policy", "cross-origin-embedder-policy",
   "cross-origin-resource-policy", "permissions-policy", "strict-transport-security",
   "set-cookie", "set-cookie2",
 ]);
 
+const NULL_BODY_STATUS = new Set([101, 204, 205, 304]);
+
+function hasContentEncoding(raw) {
+  for (const [k, v] of raw || []) {
+    if (String(k).toLowerCase() === "content-encoding" && v && String(v).toLowerCase() !== "identity") return true;
+  }
+  return false;
+}
+
 function cleanResponseHeaders(raw) {
+  const dropLen = hasContentEncoding(raw);
   const h = new Headers();
   for (const [k, v] of raw || []) {
-    if (DROP_RESPONSE_HEADERS.has(String(k).toLowerCase())) continue;
+    const low = String(k).toLowerCase();
+    if (DROP_RESPONSE_HEADERS.has(low)) continue;
+    if (dropLen && low === "content-length") continue;
     try { h.append(k, v); } catch {}
   }
   return h;
@@ -20,45 +32,64 @@ function withContentType(headers, type) {
   return headers.concat([["content-type", type]]);
 }
 
-function abortable(promise, signal) {
-  if (!signal) return promise;
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) { promise.catch(() => {}); onAbort(); return; }
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
-  });
-}
-
 export function makeFetch(core) {
-  const RealResponse = core.realWindow.Response;
-  const RealRequest = core.realWindow.Request;
+  const win = core.realWindow;
+  const RealResponse = win.Response;
+  const RealRequest = win.Request;
+  const realFetch = core.realFetch || win.fetch.bind(win);
+
   return async function fetch(input, init) {
     init = init || {};
-    const signal = init.signal || (input && input.signal);
-    if (signal && signal.aborted) throw signal.reason;
-    const url = core.resolve(typeof input === "string" ? input : (input && input.url) || String(input));
-    const method = (init.method || (input && input.method) || "GET").toUpperCase();
-    let headers = core.headerList(init.headers || (input && input.headers));
+    const isReq = Boolean(RealRequest && input instanceof RealRequest);
+    const signal = init.signal || (isReq && input.signal) || undefined;
+    if (signal && signal.aborted) {
+      if (signal.reason !== undefined) throw signal.reason;
+      throw new win.DOMException("The operation was aborted.", "AbortError");
+    }
+    const rawUrl = typeof input === "string" ? input : isReq ? input.url : (input && input.url) || String(input);
+    if (/^(blob:|data:)/i.test(rawUrl)) return realFetch(input, init);
+    const url = core.resolve(rawUrl);
+    if (/^(blob:|data:)/i.test(url)) return realFetch(url, init);
+    if (!/^https?:/i.test(url)) throw new win.TypeError("Failed to fetch");
+
+    const method = String(init.method || (isReq && input.method) || "GET").toUpperCase();
+    let headers = core.headerList(init.headers !== undefined ? init.headers : (isReq ? input.headers : undefined));
     let body = null;
     if (init.body != null) {
       const encoded = await core.encodeBody(init.body);
       body = encoded.buffer;
       headers = withContentType(headers, encoded.type);
-    } else if (RealRequest && input instanceof RealRequest && method !== "GET" && method !== "HEAD") {
+    } else if (isReq && method !== "GET" && method !== "HEAD" && input.body != null && !input.bodyUsed) {
       body = await input.clone().arrayBuffer();
     }
+
+    const redirect = init.redirect || (isReq && input.redirect) || "follow";
+    const referrerPolicy = init.referrerPolicy || (isReq && input.referrerPolicy) || "";
+    const mode = init.mode || (isReq && input.mode) || "cors";
+
     let res = null;
     if (core.swemu && core.swemu.active) {
       try { res = await core.swemu.handleFetch(url, { method }); } catch { res = null; }
     }
-    if (!res) res = await abortable(core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect }), signal);
+    if (!res) {
+      const useStream = typeof core.bridge.requestStream === "function" && typeof win.ReadableStream === "function";
+      res = useStream
+        ? await core.bridge.requestStream(url, { method, headers, body, dest: "fetch", redirect, referrerPolicy, mode, signal })
+        : await core.bridge.request(url, { method, headers, body, dest: "fetch", redirect, referrerPolicy, mode, signal });
+    }
     const finalUrl = res.url || url;
-    const resp = new RealResponse(res.status === 204 || res.status === 304 ? null : res.body, {
-      status: res.status,
+    let respBody = res.body;
+    if (NULL_BODY_STATUS.has(res.status)) {
+      if (respBody && typeof respBody.cancel === "function") try { respBody.cancel().catch(() => {}); } catch {}
+      respBody = null;
+    }
+    const safeStatus = (res.status >= 200 && res.status <= 599) ? res.status : 200;
+    const resp = new RealResponse(respBody, {
+      status: safeStatus,
       statusText: res.statusText,
       headers: cleanResponseHeaders(res.headers),
     });
+    if (safeStatus !== res.status) { try { Object.defineProperty(resp, "status", { value: res.status }); } catch {} }
     try { Object.defineProperty(resp, "url", { value: finalUrl }); } catch {}
     try { Object.defineProperty(resp, "redirected", { value: Boolean(res.redirected) }); } catch {}
     return resp;
@@ -101,29 +132,53 @@ export function makeXHR(core) {
       this.dispatchEvent(new core.realWindow.Event(type));
     }
     _set(state) { this.readyState = state; this._emit("readystatechange"); }
-    open(method, url) { this._method = String(method || "GET").toUpperCase(); this._url = core.resolve(String(url)); this._set(OPENED); }
+    open(method, url) {
+      if (this._ac) { try { this._ac.abort(); } catch {} this._ac = null; }
+      this._aborted = false;
+      this._method = String(method || "GET").toUpperCase();
+      this._url = core.resolve(String(url));
+      this._headers = [];
+      this._respHeaders = [];
+      this.status = 0;
+      this.statusText = "";
+      this.response = "";
+      this.responseText = "";
+      this.responseURL = "";
+      this._set(OPENED);
+    }
     setRequestHeader(k, v) { this._headers.push([String(k), String(v)]); }
     getAllResponseHeaders() { return this._respHeaders.map(([k, v]) => k + ": " + v).join("\r\n") + "\r\n"; }
     getResponseHeader(name) { const n = String(name).toLowerCase(); const f = this._respHeaders.find(([k]) => k.toLowerCase() === n); return f ? f[1] : null; }
-    abort() {}
+    abort() {
+      if (this._ac) { try { this._ac.abort(); } catch {} this._ac = null; }
+      this._aborted = true;
+    }
     async send(body) {
+      this._aborted = false;
+      this._ac = typeof core.realWindow.AbortController === "function" ? new core.realWindow.AbortController() : null;
       try {
         let buf = null;
-        let headers = this._headers;
+        let sendHeaders = this._headers.slice();
         if (body != null) {
           const encoded = await core.encodeBody(body);
+          if (this._aborted) { this._emit("abort"); this._emit("loadend"); return; }
           buf = encoded.buffer;
-          headers = withContentType(headers, encoded.type);
+          sendHeaders = withContentType(sendHeaders, encoded.type);
         }
         let res = null;
         if (core.swemu && core.swemu.active) {
           try { res = await core.swemu.handleFetch(this._url, { method: this._method }); } catch { res = null; }
         }
-        if (!res) res = await core.bridge.request(this._url, { method: this._method, headers, body: buf, dest: "fetch" });
+        if (!res) res = await core.bridge.request(this._url, { method: this._method, headers: sendHeaders, body: buf, dest: "fetch", signal: this._ac ? this._ac.signal : undefined });
+        if (this._aborted) return;
         this.status = res.status;
         this.statusText = res.statusText;
         this.responseURL = res.url || this._url;
-        this._respHeaders = (res.headers || []).filter(([k]) => !DROP_RESPONSE_HEADERS.has(String(k).toLowerCase()));
+        const dropLen = hasContentEncoding(res.headers);
+        this._respHeaders = (res.headers || []).filter(([k]) => {
+          const low = String(k).toLowerCase();
+          return !DROP_RESPONSE_HEADERS.has(low) && !(dropLen && low === "content-length");
+        });
         this._set(HEADERS_RECEIVED);
         this._set(LOADING);
         const bytes = new Uint8Array(res.body || new ArrayBuffer(0));
@@ -135,10 +190,13 @@ export function makeXHR(core) {
         this._emit("load");
         this._emit("loadend");
       } catch (err) {
+        if (this._aborted) { this._emit("abort"); this._emit("loadend"); return; }
         this.status = 0;
         this._set(DONE);
         this._emit("error");
         this._emit("loadend");
+      } finally {
+        this._ac = null;
       }
     }
   }
@@ -157,7 +215,7 @@ export function makeWebSocket(core) {
     constructor(url, protocols) {
       super();
       this.url = core.resolve(String(url), true);
-      this.readyState = 0;
+      this.readyState = CONNECTING;
       this.bufferedAmount = 0;
       this.protocol = "";
       this.extensions = "";
@@ -173,13 +231,13 @@ export function makeWebSocket(core) {
       this.dispatchEvent(e);
     }
     _on(ev) {
-      if (ev.event === "open") { this.readyState = 1; this.protocol = ev.protocol || ""; this.extensions = ev.extensions || ""; this._fire("open"); }
+      if (ev.event === "open") { this.readyState = OPEN; this.protocol = ev.protocol || ""; this.extensions = ev.extensions || ""; this._fire("open"); }
       else if (ev.event === "message") {
         let data = ev.data;
         if (data instanceof ArrayBuffer && this.binaryType === "blob") data = new core.realWindow.Blob([data]);
         this._fire("message", { data });
       }
-      else if (ev.event === "close") { this.readyState = 3; this._fire("close", { code: ev.code, reason: ev.reason, wasClean: true }); }
+      else if (ev.event === "close") { this.readyState = CLOSED; this._fire("close", { code: ev.code, reason: ev.reason, wasClean: true }); }
       else if (ev.event === "error") { this._fire("error"); }
     }
     send(data) {
@@ -236,7 +294,7 @@ export function makeRequest(core) {
     constructor(input, init) {
       if (input instanceof Real) { super(input, init); return; }
       const ref = input && typeof input === "object" && "url" in input ? String(input.url) : String(input);
-      super(core.resolve(ref), init);
+      super(/^(blob:|data:)/i.test(ref) ? ref : core.resolve(ref), init);
     }
   };
 }

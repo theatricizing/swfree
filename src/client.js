@@ -26,20 +26,64 @@ export function normalizeHeaders(raw) {
   return out;
 }
 
-export async function transportRequest(transport, { url, method = "GET", headers = [], body = null, signal } = {}) {
+async function rawTransportCall(transport, { url, method = "GET", headers = [], body = null, signal } = {}) {
   if (!isProxyTransport(transport)) throw new Error("swfree: invalid transport");
   if (!transport.ready && typeof transport.init === "function") await transport.init();
   const upper = String(method || "GET").toUpperCase();
   let sendBody = (upper === "GET" || upper === "HEAD") ? null : body;
   if (sendBody instanceof ArrayBuffer) sendBody = new Uint8Array(sendBody);
+  else if (typeof sendBody === "string") sendBody = new TextEncoder().encode(sendBody);
+  let reqHeaders = headers;
+  if (sendBody != null && !headers.some(([k]) => String(k).toLowerCase() === "content-length")) {
+    reqHeaders = headers.concat([["content-length", String(sendBody.byteLength || 0)]]);
+  }
   const remote = new URL(url);
   if (remote.protocol !== "http:" && remote.protocol !== "https:") {
     return { status: 0, statusText: "", headers: [], body: new ArrayBuffer(0), url: String(url), redirected: false };
   }
-  const res = await transport.request(remote, upper, sendBody, headers, signal);
-  const buf = await bodyToArrayBuffer(res.body);
+  const isIdempotent = upper === "GET" || upper === "HEAD";
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    if (signal && signal.aborted) throw new DOMException("The operation was aborted.", "AbortError");
+    try {
+      res = await transport.request(remote, upper, sendBody, reqHeaders, signal);
+      break;
+    } catch (err) {
+      if (signal && signal.aborted) throw err;
+      const msg = String((err && err.message) || err);
+      const isConnectEof = /Error\(Connect,|tls handshake eof|GoAway\([^)]*NO_ERROR/i.test(msg);
+      const isReset = isIdempotent && /UnexpectedEof|connection reset|broken pipe|GoAway|Http2/i.test(msg);
+      if (attempt < 2 && (isConnectEof || isReset)) {
+        await new Promise((r) => setTimeout(r, 120 * (attempt + 1)));
+        continue;
+      }
+      throw err;
+    }
+  }
   const normHeaders = normalizeHeaders(res.rawHeaders && res.rawHeaders.length ? res.rawHeaders : res.headers);
-  return { status: res.status, statusText: res.statusText || "", headers: normHeaders, body: buf };
+  return { status: res.status, statusText: res.statusText || "", headers: normHeaders, body: res.body };
+}
+
+export async function transportRequest(transport, opts = {}) {
+  const res = await rawTransportCall(transport, opts);
+  const buf = await bodyToArrayBuffer(res.body);
+  return { status: res.status, statusText: res.statusText, headers: res.headers, body: buf };
+}
+
+export async function transportRequestStream(transport, opts = {}) {
+  return rawTransportCall(transport, opts);
+}
+
+export function toOwnedBuffer(val) {
+  if (val == null) return new ArrayBuffer(0);
+  if (val instanceof ArrayBuffer) return val;
+  if (ArrayBuffer.isView(val)) {
+    const copy = new Uint8Array(val.byteLength);
+    copy.set(new Uint8Array(val.buffer, val.byteOffset, val.byteLength));
+    return copy.buffer;
+  }
+  if (typeof val === "string") return new TextEncoder().encode(val).buffer;
+  return new ArrayBuffer(0);
 }
 
 export async function bodyToArrayBuffer(body) {

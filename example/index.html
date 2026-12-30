@@ -170,7 +170,7 @@
       <div class="cards">
         <div class="card"><h3>Browse</h3><p>Type a URL above to load it through swfree. Try <code>https://example.com</code> or <code>https://wikipedia.org</code>.</p></div>
         <div class="card"><h3>Playground</h3><p>Paste HTML / CSS / JS, render it through swfree from a fake origin, and watch <code>location.href</code> report that origin.</p></div>
-        <div class="card"><h3>See the rewrite</h3><p>The Playground shows swfree's live JS rewrite output &mdash; identifiers remapped to the <code>$sf</code> namespace.</p></div>
+        <div class="card"><h3>See the rewrite</h3><p>The Playground shows swfree's live JS rewrite output &mdash; identifiers remapped to the <code>__$swf</code> namespace.</p></div>
       </div>
       <h2>Transport</h2>
       <p>This demo uses <b>rtls</b> (Rust/BoringSSL Chrome-TLS + HTTP/2 over Wisp) &mdash; a real Chrome JA4/H2
@@ -346,7 +346,7 @@
     try {
       const rw = (window.SWFree && SWFree.rewriteJs) ? SWFree.rewriteJs($("ed-js").value) : "(rewriteJs unavailable)";
       out.innerHTML = String(rw).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
-        .replace(/(\$sf)\b/g, '<span class="hl">$1</span>');
+        .replace(/(__\$swf|\$sf)\b/g, '<span class="hl">$1</span>');
     } catch (e) { out.textContent = "rewrite error: " + (e && e.message || e); }
   }
   $("ed-js").addEventListener("input", () => { if (document.querySelector('#ed-tabs .subtab[data-ed=out]').classList.contains("active")) refreshRewrite(); });
