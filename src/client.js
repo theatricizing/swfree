@@ -33,6 +33,9 @@ export async function transportRequest(transport, { url, method = "GET", headers
   let sendBody = (upper === "GET" || upper === "HEAD") ? null : body;
   if (sendBody instanceof ArrayBuffer) sendBody = new Uint8Array(sendBody);
   const remote = new URL(url);
+  if (remote.protocol !== "http:" && remote.protocol !== "https:") {
+    return { status: 0, statusText: "", headers: [], body: new ArrayBuffer(0), url: String(url), redirected: false };
+  }
   const res = await transport.request(remote, upper, sendBody, headers, signal);
   const buf = await bodyToArrayBuffer(res.body);
   const normHeaders = normalizeHeaders(res.rawHeaders && res.rawHeaders.length ? res.rawHeaders : res.headers);

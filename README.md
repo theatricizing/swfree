@@ -89,6 +89,7 @@ frame.destroy();
 - **Per-origin storage isolation:** `localStorage`, `sessionStorage`, and `IndexedDB` are namespaced by the *proxied* site's origin (backed by the real stores with a `swf:…:<origin>:` prefix), so sites don't collide or leak into each other or the host page; and a persistent cookie jar (domain/path/secure/httpOnly/expiry aware) is kept across reloads. Workers and the emulated SW share the same per-origin IDB namespace as their page.
 - HTML + CSS rewriting, resource blobbing through the transport, and a `MutationObserver` for dynamically-inserted nodes.
 - Links are neutralized to `javascript:void(0)` with the real target stashed on `data-swf-href`, so a missed click (or middle-click / open-in-new-tab) can't reach the real origin; navigation is driven from the stash.
+- **Shadow DOM:** `attachShadow` is hooked so links/resources inside shadow trees (including `mode:"closed"`, e.g. Reddit's `shreddit-*` Lit components) are processed and observed, with a per-root capture-phase click handler — because `composedPath()` is redacted for closed roots at document-level listeners, clicks must be caught from inside the tree.
 - A FOUC guard that keeps the page hidden until stylesheets apply.
 - Native-hiding of the `$sf` internals (`toString`, enumeration) so bot/anti-proxy checks see less.
 

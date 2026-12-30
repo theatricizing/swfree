@@ -253,6 +253,7 @@ export function installDom(core) {
       mark(el, "__swfDone", 1);
       el.removeAttribute("data-swf-" + attr);
       const realAttr = attr === "xlink-href" ? "xlink:href" : attr;
+      if (attr === "src") mark(el, "__swfRealUrl", v);
       try {
         if (tag === "script") el.setAttribute(realAttr, await blobFor(v, false, true));
         else el.setAttribute(realAttr, await blobFor(v, false, false));
@@ -352,6 +353,22 @@ export function installDom(core) {
   });
   mo.observe(doc, { childList: true, subtree: true });
 
+  try {
+    const realAttachShadow = win.Element.prototype.attachShadow;
+    if (realAttachShadow) {
+      win.Element.prototype.attachShadow = core.native.label(function attachShadow(init) {
+        const root = realAttachShadow.call(this, init);
+        try { processTree(root); } catch {}
+        try {
+          const smo = new win.MutationObserver((muts) => { for (const m of muts) for (const node of m.addedNodes) if (node.nodeType === 1) processTree(node); });
+          smo.observe(root, { childList: true, subtree: true });
+        } catch {}
+        try { if (core.handleNavClick) root.addEventListener("click", core.handleNavClick, true); } catch {}
+        return root;
+      }, "attachShadow");
+    }
+  } catch {}
+
   function trapAnchor(proto) {
     if (!proto) return;
     const d = win.Object.getOwnPropertyDescriptor(proto, "href");
@@ -373,10 +390,12 @@ export function installDom(core) {
   trapAnchor(win.HTMLAnchorElement && win.HTMLAnchorElement.prototype);
   trapAnchor(win.HTMLAreaElement && win.HTMLAreaElement.prototype);
 
-  doc.addEventListener("click", (ev) => {
-    let el = ev.target;
-    while (el && el.tagName !== "A" && el.tagName !== "AREA") el = el.parentElement;
-    if (!el) return;
+  function handleNavClick(ev) {
+    let el = null;
+    const path = ev.composedPath ? ev.composedPath() : null;
+    if (path) { for (const node of path) { const tn = node && node.tagName; if (tn === "A" || tn === "AREA") { el = node; break; } } }
+    if (!el) { el = ev.target; while (el && el.tagName !== "A" && el.tagName !== "AREA") el = el.parentElement || (el.getRootNode && el.getRootNode() && el.getRootNode().host); }
+    if (!el || !el.getAttribute) return;
     const real = el.__swfHref || el.getAttribute("data-swf-href");
     if (!real) {
       const h = el.getAttribute("href");
@@ -386,7 +405,9 @@ export function installDom(core) {
     ev.preventDefault();
     if (el.getAttribute("target") === "_blank") core.openWindow(real);
     else core.navigate(real);
-  }, true);
+  }
+  core.handleNavClick = handleNavClick;
+  doc.addEventListener("click", handleNavClick, true);
 
   try { win.open = core.native.label(function open(u, ...rest) { return core.openWindow(u, ...rest); }, "open"); } catch {}
 
