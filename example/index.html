@@ -29,18 +29,17 @@
   <button id="go">Go</button>
   <span id="status"></span>
 </header>
-<div class="note">Transport: <b>epoxy-transport</b> (epoxy-tls over <b>Wisp</b>) via this server's <code>/wisp</code> endpoint &mdash; real client-side TLS, no service worker. Falls back to the <code>/__fetch</code> relay if epoxy can't start.</div>
+<div class="note">Transport: <b>rtls</b> (Rust/BoringSSL <b>Chrome-TLS</b> + HTTP/2 over <b>Wisp</b>) via this server's <code>/wisp</code> endpoint &mdash; real Chrome JA4/H2 fingerprint, no service worker, so TLS-fingerprinting sites (e.g. Discord) don't bail. Falls back to the <code>/__fetch</code> relay if rtls can't start.</div>
 <iframe id="view"></iframe>
 
-<script src="https://cdn.jsdelivr.net/npm/@mercuryworkshop/epoxy-transport@3/dist/index.js"></script>
 <script src="/dist/swfree.js"></script>
-<script>
+<script type="module">
+  import RtlsTransport from "https://cdn.jsdelivr.net/gh/zaka13alt/rtls@main/dist/rtls.all.js";
+
   var wispUrl = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/wisp/";
 
-  async function epoxyTransport() {
-    var E = window.EpoxyTransport && (window.EpoxyTransport.default || window.EpoxyTransport);
-    if (typeof E !== "function") throw new Error("epoxy-transport not loaded");
-    var t = new E({ wisp: wispUrl });
+  async function rtlsTransport() {
+    var t = new RtlsTransport({ wisp: wispUrl });
     await t.init();
     return t;
   }
@@ -81,8 +80,8 @@
   (async function () {
     var transport, kind;
     status.textContent = "starting…";
-    try { transport = await epoxyTransport(); kind = "epoxy"; }
-    catch (e) { console.warn("[swfree] epoxy unavailable, using /__fetch relay:", e && e.message || e); transport = serverTransport(); kind = "relay"; }
+    try { transport = await rtlsTransport(); kind = "rtls"; }
+    catch (e) { console.warn("[swfree] rtls unavailable, using /__fetch relay:", e && e.message || e); transport = serverTransport(); kind = "relay"; }
     var swemu = /^(1|true|yes)$/i.test(new URLSearchParams(location.search).get("swemu") || "");
     frame = SWFree.createFrame(document.getElementById("view"), { transport: transport, emulateServiceWorker: swemu });
     frame.on("navigate", function (url) { bar.value = url; status.textContent = kind; });
