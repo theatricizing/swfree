@@ -17,6 +17,9 @@ export function rewriteHtmlDoc(html, core) {
   const scripts = [];
   const importmap = {};
 
+  const base = doc.querySelector("base[href]");
+  if (base) core.setDocBase(base.getAttribute("href"));
+
   const all = doc.querySelectorAll("*");
   for (const el of all) {
     const tag = el.tagName.toLowerCase();

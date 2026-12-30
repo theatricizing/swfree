@@ -114,7 +114,6 @@ const frame = createFrame(target, { transport, emulateServiceWorker: true });
 - `EventSource` is a non-streaming best-effort.
 - ES module graphs are resolved (relative + import-map specifiers, built as blobs), **except circular / self-imports** — a webpack live-binding pattern (`import * as x from "./self.js"`) can't be satisfied by blob URLs without a service worker, so that one module edge fails (the rest of the page still loads).
 - Anti-bot sites (reddit, stackoverflow, …) may 403/406 the datacenter/VPN exit IP of whatever transport you use — that's IP reputation, not swfree.
-- No cross-session cookie persistence.
 
 ## Build
 

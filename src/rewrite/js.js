@@ -111,6 +111,7 @@ export function rewriteJs(code, opts = {}) {
   const edits = [];
   const covered = [];
   const scopes = [];
+  const patternProps = new WeakSet();
 
   const declared = (name) => scopes.some((s) => s.has(name));
   const addEdit = (start, end, text) => {
@@ -147,6 +148,16 @@ export function rewriteJs(code, opts = {}) {
       const s = new Set();
       patternNames(node.param, s);
       scopes.push(s); pushed++;
+    } else if (node.type === "ForStatement" || node.type === "ForInStatement" || node.type === "ForOfStatement") {
+      const s = new Set();
+      scanLexical([node.type === "ForStatement" ? node.init : node.left], s);
+      scopes.push(s); pushed++;
+    } else if (node.type === "SwitchStatement") {
+      const s = new Set();
+      for (const c of node.cases) scanLexical(c.consequent, s);
+      scopes.push(s); pushed++;
+    } else if (node.type === "ObjectPattern") {
+      for (const p of node.properties) patternProps.add(p);
     }
 
     handle(node, parent, key);
@@ -200,8 +211,12 @@ export function rewriteJs(code, opts = {}) {
 
     if (node.type === "Identifier") {
       const name = node.name;
-      if (!(name in IDENT_MAP)) return;
+      if (!Object.prototype.hasOwnProperty.call(IDENT_MAP, name)) return;
       if (declared(name)) return;
+      if (parent && parent.type === "Property" && parent.shorthand) {
+        if (key === "value" && !patternProps.has(parent)) addEdit(node.start, node.end, name + ": " + IDENT_MAP[name]);
+        return;
+      }
       if (!isReference(node, parent, key)) return;
       addEdit(node.start, node.end, IDENT_MAP[name]);
     }
@@ -215,7 +230,6 @@ export function rewriteJs(code, opts = {}) {
         return true;
       case "Property":
         if (key === "key" && !parent.computed) return false;
-        if (key === "value" && parent.shorthand) return false;
         return true;
       case "MethodDefinition":
       case "PropertyDefinition":

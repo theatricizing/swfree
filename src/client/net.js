@@ -15,19 +15,44 @@ function cleanResponseHeaders(raw) {
   return h;
 }
 
+function withContentType(headers, type) {
+  if (!type || headers.some(([k]) => String(k).toLowerCase() === "content-type")) return headers;
+  return headers.concat([["content-type", type]]);
+}
+
+function abortable(promise, signal) {
+  if (!signal) return promise;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) { promise.catch(() => {}); onAbort(); return; }
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
 export function makeFetch(core) {
   const RealResponse = core.realWindow.Response;
-  return async function fetch(input, init = {}) {
+  const RealRequest = core.realWindow.Request;
+  return async function fetch(input, init) {
+    init = init || {};
+    const signal = init.signal || (input && input.signal);
+    if (signal && signal.aborted) throw signal.reason;
     const url = core.resolve(typeof input === "string" ? input : (input && input.url) || String(input));
     const method = (init.method || (input && input.method) || "GET").toUpperCase();
-    const headers = core.headerList(init.headers || (input && input.headers));
+    let headers = core.headerList(init.headers || (input && input.headers));
     let body = null;
-    if (init.body != null) body = await core.bodyToBuffer(init.body);
+    if (init.body != null) {
+      const encoded = await core.encodeBody(init.body);
+      body = encoded.buffer;
+      headers = withContentType(headers, encoded.type);
+    } else if (RealRequest && input instanceof RealRequest && method !== "GET" && method !== "HEAD") {
+      body = await input.clone().arrayBuffer();
+    }
     let res = null;
     if (core.swemu && core.swemu.active) {
       try { res = await core.swemu.handleFetch(url, { method }); } catch { res = null; }
     }
-    if (!res) res = await core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect });
+    if (!res) res = await abortable(core.bridge.request(url, { method, headers, body, dest: "fetch", redirect: init.redirect }), signal);
     const finalUrl = res.url || url;
     const resp = new RealResponse(res.status === 204 || res.status === 304 ? null : res.body, {
       status: res.status,
@@ -71,7 +96,6 @@ export function makeXHR(core) {
       this.onloadend = null;
     }
     _emit(type) {
-      if (type === "readystatechange" && typeof this.onreadystatechange === "function") this.onreadystatechange(new core.realWindow.Event(type));
       const h = this["on" + type];
       if (typeof h === "function") h.call(this, new core.realWindow.Event(type));
       this.dispatchEvent(new core.realWindow.Event(type));
@@ -83,14 +107,19 @@ export function makeXHR(core) {
     getResponseHeader(name) { const n = String(name).toLowerCase(); const f = this._respHeaders.find(([k]) => k.toLowerCase() === n); return f ? f[1] : null; }
     abort() {}
     async send(body) {
-      let buf = null;
-      if (body != null) buf = await core.bodyToBuffer(body);
       try {
+        let buf = null;
+        let headers = this._headers;
+        if (body != null) {
+          const encoded = await core.encodeBody(body);
+          buf = encoded.buffer;
+          headers = withContentType(headers, encoded.type);
+        }
         let res = null;
         if (core.swemu && core.swemu.active) {
           try { res = await core.swemu.handleFetch(this._url, { method: this._method }); } catch { res = null; }
         }
-        if (!res) res = await core.bridge.request(this._url, { method: this._method, headers: this._headers, body: buf, dest: "fetch" });
+        if (!res) res = await core.bridge.request(this._url, { method: this._method, headers, body: buf, dest: "fetch" });
         this.status = res.status;
         this.statusText = res.statusText;
         this.responseURL = res.url || this._url;
@@ -119,7 +148,12 @@ export function makeXHR(core) {
 
 export function makeWebSocket(core) {
   const Base = core.realWindow.EventTarget;
-  return class WebSocket extends Base {
+  const CONNECTING = 0, OPEN = 1, CLOSING = 2, CLOSED = 3;
+  class WebSocket extends Base {
+    static CONNECTING = CONNECTING;
+    static OPEN = OPEN;
+    static CLOSING = CLOSING;
+    static CLOSED = CLOSED;
     constructor(url, protocols) {
       super();
       this.url = core.resolve(String(url), true);
@@ -151,10 +185,17 @@ export function makeWebSocket(core) {
     send(data) {
       if (typeof data === "string" || data instanceof ArrayBuffer) this._conn.send(data);
       else if (ArrayBuffer.isView(data)) this._conn.send(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+      else if (data instanceof core.realWindow.Blob) data.arrayBuffer().then((buf) => this._conn.send(buf));
       else this._conn.send(String(data));
     }
-    close(code, reason) { this.readyState = 2; this._conn.close(code, reason); }
-  };
+    close(code, reason) {
+      if (this.readyState >= CLOSING) return;
+      this.readyState = CLOSING;
+      this._conn.close(code, reason);
+    }
+  }
+  Object.assign(WebSocket.prototype, { CONNECTING, OPEN, CLOSING, CLOSED });
+  return WebSocket;
 }
 
 export function makeEventSource(core) {

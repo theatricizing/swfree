@@ -14,6 +14,7 @@ export function makeBridge(win, port, secret) {
       if (p) { pending.delete(d.id); p.reject(new Error(d.message || "swfree transport error")); }
     } else if (d.kind === "ws-event") {
       const c = wsConns.get(d.id);
+      if (d.event === "close") wsConns.delete(d.id);
       if (c) c(d);
     }
   });
@@ -37,7 +38,7 @@ export function makeBridge(win, port, secret) {
       post({ kind: "ws-open", id, url, protocols: protocols || [] });
       return {
         send: (data) => post({ kind: "ws-send", id, data }, data instanceof ArrayBuffer ? [data] : []),
-        close: (code, reason) => { post({ kind: "ws-close", id, code, reason }); wsConns.delete(id); },
+        close: (code, reason) => post({ kind: "ws-close", id, code, reason }),
       };
     },
   };

@@ -84,7 +84,7 @@ export function installDom(core) {
   function resetFouc() { pending = 0; scriptsPending = 0; revealed = false; fontQueue = []; clearQuiet(); if (hardTimer) { win.clearTimeout(hardTimer); hardTimer = null; } revokeBlobs(); }
   function revealWhenStyled() { if (hardTimer) win.clearTimeout(hardTimer); hardTimer = win.setTimeout(() => doReveal(), HARD); tick(); }
 
-  const relTo = (u, base) => { try { return new win.URL(u, base || core.currentUrl()).href; } catch { return String(u); } };
+  const relTo = (u, base) => { try { return new win.URL(u, base || core.baseUrl()).href; } catch { return String(u); } };
 
   function deferFontFace(body, baseUrl) {
     try {
@@ -191,7 +191,7 @@ export function installDom(core) {
     if (tag === "style") {
       if (!el.__swfCss && el.textContent && /url\(|@import/i.test(el.textContent)) {
         mark(el, "__swfCss", 1);
-        blobifyCss(el.textContent, core.currentUrl(), 0).then((c) => { el.textContent = c; }).catch(() => {});
+        blobifyCss(el.textContent, core.baseUrl(), 0).then((c) => { el.textContent = c; }).catch(() => {});
       }
       return;
     }
@@ -200,7 +200,7 @@ export function installDom(core) {
       const sa = el.getAttribute("style");
       if (sa && !el.__swfStyle && /url\(/i.test(sa)) {
         mark(el, "__swfStyle", 1);
-        blobifyCss(sa, core.currentUrl(), 0).then((s) => el.setAttribute("style", s)).catch(() => {});
+        blobifyCss(sa, core.baseUrl(), 0).then((s) => el.setAttribute("style", s)).catch(() => {});
       }
     }
 
@@ -224,28 +224,7 @@ export function installDom(core) {
       return;
     }
 
-    if (tag === "form") {
-      const action = el.getAttribute("data-swf-action");
-      if (action && !el.__swfForm) {
-        mark(el, "__swfForm", 1);
-        el.removeAttribute("data-swf-action");
-        el.addEventListener("submit", (ev) => {
-          ev.preventDefault();
-          const method = (el.getAttribute("method") || "GET").toUpperCase();
-          const fd = new win.FormData(el);
-          if (method === "GET") {
-            const u = new URL(action);
-            for (const [k, v] of fd.entries()) u.searchParams.append(k, typeof v === "string" ? v : "");
-            core.navigate(u.href);
-          } else {
-            const params = new win.URLSearchParams();
-            for (const [k, v] of fd.entries()) params.append(k, typeof v === "string" ? v : "");
-            core.navigate(action, { method: "POST", body: params.toString(), contentType: "application/x-www-form-urlencoded" });
-          }
-        });
-      }
-      return;
-    }
+    if (tag === "form") return;
 
     for (const attr of ["src", "poster", "data", "background", "xlink-href"]) {
       const v = el.getAttribute && el.getAttribute("data-swf-" + attr);
@@ -266,6 +245,40 @@ export function installDom(core) {
     processOne(root);
     if (root.querySelectorAll) for (const el of root.querySelectorAll("*")) processOne(el);
   }
+
+  function submitForm(form, submitter) {
+    const pick = (name) => (submitter && submitter.getAttribute("form" + name)) || form.getAttribute(name) || "";
+    const method = pick("method").toUpperCase();
+    if (method === "DIALOG") return false;
+    const action = (submitter && submitter.getAttribute("data-swf-formaction")) || pick("action") || form.getAttribute("data-swf-action");
+    const target = action ? core.resolve(action) : core.currentUrl();
+    if (!/^https?:/i.test(target)) return false;
+    const data = submitter ? new win.FormData(form, submitter) : new win.FormData(form);
+    if (method === "POST" && pick("enctype").toLowerCase() === "multipart/form-data") {
+      core.navigate(target, { method: "POST", body: data });
+      return true;
+    }
+    const params = new win.URLSearchParams();
+    for (const [k, v] of data.entries()) params.append(k, typeof v === "string" ? v : v.name);
+    if (method === "POST") core.navigate(target, { method: "POST", body: params });
+    else {
+      const u = new URL(target);
+      u.search = params.toString();
+      core.navigate(u.href);
+    }
+    return true;
+  }
+  function handleSubmit(ev) {
+    if (ev.defaultPrevented || !ev.target || ev.target.tagName !== "FORM") return;
+    if (submitForm(ev.target, ev.submitter)) ev.preventDefault();
+  }
+  win.addEventListener("submit", handleSubmit);
+  try {
+    const realSubmit = win.HTMLFormElement.prototype.submit;
+    win.HTMLFormElement.prototype.submit = core.native.label(function submit() {
+      if (!submitForm(this, null)) realSubmit.call(this);
+    }, "submit");
+  } catch {}
 
   function hookFrameEl(iframe) {
     try {
@@ -363,6 +376,7 @@ export function installDom(core) {
           const smo = new win.MutationObserver((muts) => { for (const m of muts) for (const node of m.addedNodes) if (node.nodeType === 1) processTree(node); });
           smo.observe(root, { childList: true, subtree: true });
         } catch {}
+        root.addEventListener("submit", handleSubmit);
         try { if (core.handleNavClick) root.addEventListener("click", core.handleNavClick, true); } catch {}
         return root;
       }, "attachShadow");

@@ -111,7 +111,7 @@ export function installShims(core) {
     set domain(_v) {},
     get cookie() { return core.getCookie(); },
     set cookie(v) { core.setCookie(String(v)); },
-    get baseURI() { return core.currentUrl(); },
+    get baseURI() { return core.baseUrl(); },
   };
 
   const docMember = memberGetter(win.document);
